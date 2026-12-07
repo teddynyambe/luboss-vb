@@ -4936,6 +4936,84 @@ def get_my_year_report(
                 "opening_balance": round(float(opening or 0), 2),
             }
 
+    # Loans: what was borrowed in the year and every repayment against it.
+    # Loans from earlier years are included when they were repaid in this one.
+    from app.models.transaction import Repayment as _Rep
+    repayment_labels = {
+        "deposit_approval": "Paid by deposit",
+        "savings_to_loan": "Paid from savings",
+        YEAR_CLOSE_LOAN: "Paid from savings at year end",
+    }
+    live_disbursed = {
+        ref for (ref,) in db.query(JournalEntry.source_ref).filter(
+            JournalEntry.source_type == "loan_disbursement",
+            JournalEntry.reversed_by.is_(None),
+            JournalEntry.reversed_at.is_(None),
+        )
+    }
+    loans_out = []
+    for loan in (
+        db.query(Loan)
+        .filter(Loan.member_id == member_profile.id, Loan.disbursement_date.isnot(None))
+        .order_by(Loan.disbursement_date, Loan.created_at)
+        .all()
+    ):
+        if str(loan.id) not in live_disbursed or loan.disbursement_date >= end:
+            continue
+        repayments = [
+            {
+                "date": r.repayment_date.isoformat(),
+                "principal": float(r.principal_amount or 0),
+                "interest": float(r.interest_amount or 0),
+                "total": float(r.total_amount or 0),
+                "how": repayment_labels.get(je.source_type or "", "Repayment"),
+                "in_year": first <= r.repayment_date < end,
+            }
+            for r, je in (
+                db.query(_Rep, JournalEntry)
+                .join(JournalEntry, JournalEntry.id == _Rep.journal_entry_id)
+                .filter(_Rep.loan_id == loan.id, JournalEntry.reversed_by.is_(None), JournalEntry.reversed_at.is_(None))
+                .order_by(_Rep.repayment_date, _Rep.created_at)
+                .all()
+            )
+        ]
+        taken_this_year = loan.disbursement_date >= first
+        if not taken_this_year and not any(r["in_year"] for r in repayments):
+            continue
+        amount = float(loan.loan_amount or 0)
+        interest_charged = round(amount * float(loan.percentage_interest or 0) / 100, 2)
+        # Position at the end of this year: repayments made later are listed but not counted.
+        by_year_end = [r for r in repayments if r["date"] < end.isoformat()]
+        paid_principal = round(sum(r["principal"] for r in by_year_end), 2)
+        paid_interest = round(sum(r["interest"] for r in by_year_end), 2)
+        loans_out.append({
+            "loan_id": str(loan.id),
+            "date": loan.disbursement_date.isoformat(),
+            "taken_this_year": taken_this_year,
+            "amount": amount,
+            "interest_rate": float(loan.percentage_interest or 0),
+            "interest_charged": interest_charged,
+            "total_due": round(amount + interest_charged, 2),
+            "repayments": repayments,
+            "paid_principal": paid_principal,
+            "paid_interest": paid_interest,
+            "paid_total": round(paid_principal + paid_interest, 2),
+            "outstanding_at_year_end": round(
+                max(0.0, amount - paid_principal) + max(0.0, interest_charged - paid_interest), 2
+            ),
+        })
+    taken = [l for l in loans_out if l["taken_this_year"]]
+    in_year_repayments = [r for l in loans_out for r in l["repayments"] if r["in_year"]]
+    loan_summary = {
+        "loans_taken": len(taken),
+        "borrowed": round(sum(l["amount"] for l in taken), 2),
+        "interest_charged": round(sum(l["interest_charged"] for l in taken), 2),
+        "repaid_principal": round(sum(r["principal"] for r in in_year_repayments), 2),
+        "repaid_interest": round(sum(r["interest"] for r in in_year_repayments), 2),
+        "repaid_total": round(sum(r["total"] for r in in_year_repayments), 2),
+        "outstanding_at_year_end": round(sum(l["outstanding_at_year_end"] for l in loans_out), 2),
+    }
+
     return {
         "cycle_id": str(cycle.id),
         "year": cycle.year,
@@ -4944,6 +5022,8 @@ def get_my_year_report(
         "profit_brought_forward": round(brought_forward, 2),
         "months": months,
         "year_end": year_end,
+        "loans": loans_out,
+        "loan_summary": loan_summary,
     }
 
 

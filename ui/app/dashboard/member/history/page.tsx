@@ -20,12 +20,46 @@ interface MonthRow {
   profit_to_date: number;
 }
 
+interface LoanRepayment {
+  date: string;
+  principal: number;
+  interest: number;
+  total: number;
+  how: string;
+  in_year: boolean;
+}
+
+interface LoanRow {
+  loan_id: string;
+  date: string;
+  taken_this_year: boolean;
+  amount: number;
+  interest_rate: number;
+  interest_charged: number;
+  total_due: number;
+  repayments: LoanRepayment[];
+  paid_principal: number;
+  paid_interest: number;
+  paid_total: number;
+  outstanding_at_year_end: number;
+}
+
 interface YearReport {
   year: string;
   first_month: string;
   last_month: string;
   profit_brought_forward: number;
   months: MonthRow[];
+  loans: LoanRow[];
+  loan_summary: {
+    loans_taken: number;
+    borrowed: number;
+    interest_charged: number;
+    repaid_principal: number;
+    repaid_interest: number;
+    repaid_total: number;
+    outstanding_at_year_end: number;
+  };
   year_end: null | {
     savings: number;
     profit: number;
@@ -38,6 +72,8 @@ interface YearReport {
 }
 
 const money = (n: number) => n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const dayLabel = (iso: string) =>
+  new Date(iso.substring(0, 10) + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 const monthLabel = (iso: string) =>
   new Date(iso.substring(0, 10) + 'T00:00:00').toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
 
@@ -199,6 +235,99 @@ export default function PreviousYearsPage() {
                   ))}
                 </tbody>
               </table>
+            </div>
+            <div className="card">
+              <h3 className="font-bold text-blue-900 mb-3">My loans</h3>
+              {report.loans.length === 0 ? (
+                <p className="text-sm text-blue-700">You took no loans and made no loan repayments in this year.</p>
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm mb-5">
+                    <div className="rounded-lg bg-blue-50 border border-blue-200 p-3">
+                      <p className="text-blue-700">Loans taken</p>
+                      <p className="font-bold text-blue-900 text-base">{report.loan_summary.loans_taken}</p>
+                    </div>
+                    {[
+                      ['Borrowed', report.loan_summary.borrowed],
+                      ['Interest charged', report.loan_summary.interest_charged],
+                      ['Repaid in the year', report.loan_summary.repaid_total],
+                      ['of which principal', report.loan_summary.repaid_principal],
+                      ['of which interest', report.loan_summary.repaid_interest],
+                      ['Still owed at year end', report.loan_summary.outstanding_at_year_end],
+                    ].map(([label, value]) => (
+                      <div key={label as string} className="rounded-lg bg-blue-50 border border-blue-200 p-3">
+                        <p className="text-blue-700">{label}</p>
+                        <p className="font-bold text-blue-900 text-base">K{money(value as number)}</p>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="space-y-5">
+                    {report.loans.map((loan, i) => (
+                      <div key={loan.loan_id} className="rounded-lg border-2 border-blue-200 overflow-x-auto">
+                        <div className="bg-blue-100 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                          <p className="font-semibold text-blue-900">
+                            Loan {i + 1}: K{money(loan.amount)} received on {dayLabel(loan.date)}
+                            {!loan.taken_this_year && <span className="ml-2 text-xs font-normal text-blue-700">(taken in an earlier year)</span>}
+                          </p>
+                          <p className={`text-sm font-semibold ${loan.outstanding_at_year_end > 0 ? 'text-red-700' : 'text-green-700'}`}>
+                            {loan.outstanding_at_year_end > 0 ? `K${money(loan.outstanding_at_year_end)} still owed at year end` : 'Fully repaid'}
+                          </p>
+                        </div>
+                        <table className="w-full border-collapse text-sm">
+                          <thead>
+                            <tr className="border-b border-blue-200">
+                              <th className="p-3 text-left font-semibold text-blue-900">Date</th>
+                              <th className="p-3 text-left font-semibold text-blue-900">What happened</th>
+                              <th className={th}>Loan received</th>
+                              <th className={th}>Principal repaid</th>
+                              <th className={th}>Interest paid</th>
+                              <th className={th}>Total paid</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <tr className="bg-white">
+                              <td className="p-3 text-blue-900 whitespace-nowrap">{dayLabel(loan.date)}</td>
+                              <td className="p-3 text-blue-900">
+                                Loan received. Interest of K{money(loan.interest_charged)} ({loan.interest_rate}%) charged, so K{money(loan.total_due)} to repay in all.
+                              </td>
+                              <td className={`${td} font-semibold`}>{money(loan.amount)}</td>
+                              <td className={td}></td>
+                              <td className={td}></td>
+                              <td className={td}></td>
+                            </tr>
+                            {loan.repayments.map((r, j) => (
+                              <tr key={j} className="bg-blue-50">
+                                <td className="p-3 text-blue-900 whitespace-nowrap">{dayLabel(r.date)}</td>
+                                <td className="p-3 text-blue-900">
+                                  {r.how}
+                                  {!r.in_year && <span className="ml-2 text-xs text-blue-700">(outside this year)</span>}
+                                </td>
+                                <td className={td}></td>
+                                <td className={td}>{money(r.principal)}</td>
+                                <td className={td}>{money(r.interest)}</td>
+                                <td className={`${td} font-semibold`}>{money(r.total)}</td>
+                              </tr>
+                            ))}
+                            {loan.repayments.length === 0 && (
+                              <tr className="bg-blue-50">
+                                <td className="p-3 text-blue-700 italic" colSpan={6}>No repayments recorded.</td>
+                              </tr>
+                            )}
+                            <tr className="border-t-2 border-blue-200 font-semibold">
+                              <td className="p-3 text-blue-900" colSpan={2}>Paid by the end of the year</td>
+                              <td className={td}></td>
+                              <td className={td}>{money(loan.paid_principal)}</td>
+                              <td className={td}>{money(loan.paid_interest)}</td>
+                              <td className={td}>{money(loan.paid_total)}</td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
           </>
         )}
