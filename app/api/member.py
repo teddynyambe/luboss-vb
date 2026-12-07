@@ -4875,6 +4875,31 @@ def get_my_year_report(
     shares = profit["shares"].get(member_profile.id, {})
     brought_forward = float(profit_brought_forward(db, last_month).get(member_profile.id, 0))
 
+    # Proof of payment per month: what the member deposited for that month's
+    # declaration. Rejected and superseded proofs are left out.
+    from collections import defaultdict
+    from app.services.deposit_proof_files import proof_files_payload
+    proofs_by_month = defaultdict(list)
+    for proof, decl in (
+        db.query(DepositProof, Declaration)
+        .join(Declaration, Declaration.id == DepositProof.declaration_id)
+        .filter(
+            DepositProof.member_id == member_profile.id,
+            DepositProof.status.notin_(["superseded", DepositProofStatus.REJECTED.value]),
+            Declaration.effective_month >= first,
+            Declaration.effective_month < end,
+        )
+        .order_by(DepositProof.uploaded_at)
+        .all()
+    ):
+        proofs_by_month[month_start(decl.effective_month)].append({
+            "id": str(proof.id),
+            "amount": float(proof.amount or 0),
+            "reference": proof.reference,
+            "status": proof.status,
+            "files": [f["filename"] for f in proof_files_payload(proof)],
+        })
+
     months = []
     previous = None
     running_profit = brought_forward
@@ -4889,6 +4914,7 @@ def get_my_year_report(
             "savings_balance": round(balance, 2),
             "profit_share": round(share, 2),
             "profit_to_date": round(running_profit, 2),
+            "proofs": proofs_by_month.get(month, []),
         })
         previous = balance
 

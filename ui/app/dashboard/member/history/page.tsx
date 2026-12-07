@@ -18,6 +18,7 @@ interface MonthRow {
   savings_balance: number;
   profit_share: number;
   profit_to_date: number;
+  proofs: MonthProof[];
 }
 
 interface LoanRepayment {
@@ -42,6 +43,14 @@ interface LoanRow {
   paid_interest: number;
   paid_total: number;
   outstanding_at_year_end: number;
+}
+
+interface MonthProof {
+  id: string;
+  amount: number;
+  reference: string | null;
+  status: string;
+  files: string[];
 }
 
 interface YearReport {
@@ -114,6 +123,21 @@ export default function PreviousYearsPage() {
     selected
       ? `/dashboard/member/reports?year=${encodeURIComponent(selected.year)}&from=${selected.first_month.substring(0, 7)}&to=${selected.last_month.substring(0, 7)}&month=${month.substring(0, 7)}`
       : '#';
+  // Opens a proof of payment file in a new tab. The tab is opened first, inside
+  // the click, so the browser does not block it as a pop-up.
+  const [proofError, setProofError] = useState<string | null>(null);
+  const openProof = async (filename: string) => {
+    setProofError(null);
+    const tab = window.open('', '_blank');
+    try {
+      const url = await api.getFileBlob(`/api/treasurer/deposits/proof/${encodeURIComponent(filename)}`);
+      if (tab) tab.location.replace(url);
+      else window.location.assign(url);
+    } catch {
+      tab?.close();
+      setProofError('That proof of payment could not be opened. The file may no longer be on the server.');
+    }
+  };
   const th = 'p-3 text-right font-semibold text-blue-900 whitespace-nowrap';
   const td = 'p-3 text-right text-blue-900 whitespace-nowrap tabular-nums';
 
@@ -197,6 +221,7 @@ export default function PreviousYearsPage() {
 
             <div className="card overflow-x-auto">
               <h3 className="font-bold text-blue-900 mb-3">My savings, month by month</h3>
+              {proofError && <p className="mb-3 text-sm text-red-700">{proofError}</p>}
               <table className="w-full border-collapse text-sm">
                 <thead>
                   <tr className="bg-blue-100 border-b-2 border-blue-300">
@@ -205,7 +230,7 @@ export default function PreviousYearsPage() {
                     <th className={th}>Savings balance</th>
                     <th className={th}>Profit share</th>
                     <th className={th}>Profit to date</th>
-                    <th className={th}>Group report</th>
+                    <th className={th} title="The whole deposit for the month: savings together with any fund contributions, penalties and loan repayment paid with it.">Proof of payment</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -226,10 +251,29 @@ export default function PreviousYearsPage() {
                       <td className={td}>{money(m.savings_balance)}</td>
                       <td className={td}>{money(m.profit_share)}</td>
                       <td className={td}>{money(m.profit_to_date)}</td>
-                      <td className={td}>
-                        <Link href={groupReportLink(m.month)} className="text-blue-600 underline hover:text-blue-800">
-                          View
-                        </Link>
+                      <td className="p-3 text-right text-blue-900">
+                        {m.proofs.length === 0 ? (
+                          <span className="text-blue-400">None</span>
+                        ) : (
+                          m.proofs.map((p) => (
+                            <div key={p.id} className="whitespace-nowrap">
+                              <span className="tabular-nums">Deposit K{money(p.amount)}</span>{' '}
+                              {p.files.length === 0 ? (
+                                <span className="text-blue-600" title="The Treasurer recorded this deposit without an uploaded file.">(no file)</span>
+                              ) : (
+                                p.files.map((f, n) => (
+                                  <button
+                                    key={f}
+                                    onClick={() => openProof(f)}
+                                    className="ml-2 text-blue-600 underline hover:text-blue-800"
+                                  >
+                                    {p.files.length > 1 ? `View ${n + 1}` : 'View'}
+                                  </button>
+                                ))
+                              )}
+                            </div>
+                          ))
+                        )}
                       </td>
                     </tr>
                   ))}
