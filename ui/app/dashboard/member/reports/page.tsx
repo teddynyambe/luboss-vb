@@ -36,7 +36,7 @@ const COLS: { key: keyof MemberRow; label: string; title: string }[] = [
   { key: 'savings_bf',             label: 'Savings B/F',       title: 'Savings brought forward from previous month' },
   { key: 'social_fund_bf',         label: 'Social Fund B/F',   title: 'Social fund accumulated to date' },
   { key: 'admin_fund_bf',          label: 'Admin Fund B/F',    title: 'Admin fund accumulated to date' },
-  { key: 'interest_bf',            label: 'Interest B/F',      title: 'Proportional interest earned in previous months' },
+  { key: 'interest_bf',            label: 'Interest B/F',      title: 'Profit share earned in the earlier months of this financial year (December to November)' },
   { key: 'loan_bf',                label: 'Loan B/F',          title: 'Outstanding loan balance at month start' },
   { key: 'savings_declared',       label: 'Savings Amount',    title: 'Savings amount declared this month' },
   { key: 'social_fund_declared',   label: 'Social Fund',       title: 'Social fund contribution declared this month' },
@@ -45,9 +45,9 @@ const COLS: { key: keyof MemberRow; label: string; title: string }[] = [
   { key: 'loan_repayment',         label: 'Loan Repayment',    title: 'Principal repaid this month' },
   { key: 'interest_on_loan_paid',  label: 'Interest Paid',     title: 'Loan interest paid this month' },
   { key: 'total_deposited',        label: 'Declaration Amount', title: 'Total declaration including Savings, Social Fund, Admin Fund, Penalty, Interest on Loan, and Loan Repayment' },
-  { key: 'interest_earned',        label: 'Interest Earned',   title: 'Proportional profit share this month (based on savings B/F)' },
+  { key: 'interest_earned',        label: 'Interest Earned',   title: 'Share of the interest on loans given out this month, in proportion to savings at month end' },
   { key: 'loan_applied',           label: 'Loan Applied',      title: 'New loans disbursed this month' },
-  { key: 'interest_on_loan_applied', label: 'Interest on Loan', title: 'Monthly interest on newly applied loan' },
+  { key: 'interest_on_loan_applied', label: 'Interest on Loan', title: 'Interest charged on loans given out this month (the month\u2019s profit pool)' },
 ];
 
 function fmt(n: number): string {

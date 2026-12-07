@@ -66,3 +66,4 @@ alembic/__pycache__/
 # ssh
 *.sh
 CLAUDE.md
+accounts/

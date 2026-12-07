@@ -51,10 +51,14 @@ def create_journal_entry(
     cycle_id: UUID = None,
     source_ref: str = None,
     source_type: str = None,
-    created_by: UUID = None
+    created_by: UUID = None,
+    commit: bool = True,
 ) -> JournalEntry:
     """
     Create a balanced journal entry.
+
+    Pass ``commit=False`` to leave the entry flushed but uncommitted, so the
+    caller can post several entries as one all-or-nothing transaction.
 
     Args:
         dealing_month: The reporting period this entry is allocated to
@@ -101,9 +105,12 @@ def create_journal_entry(
             description=line.get("description")
         )
         db.add(journal_line)
-    
-    db.commit()
-    db.refresh(journal_entry)
+
+    if commit:
+        db.commit()
+        db.refresh(journal_entry)
+    else:
+        db.flush()
     return journal_entry
 
 
@@ -462,6 +469,10 @@ def compute_posted_breakdown(
             # Without this, a K150 gross - K50 refund would display as
             # "K100 posted" and hide the real charge amount.
             if category == "penalty" and je.source_type == "unexplained_penalty_reversal":
+                continue
+            # Year-end close entries (profit credit, payout, dues) are not part
+            # of any month's declaration.
+            if je.source_type in ("year_close", "year_close_loan"):
                 continue
             cred = Decimal(str(line.credit_amount or 0))
             deb = Decimal(str(line.debit_amount or 0))

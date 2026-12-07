@@ -151,6 +151,8 @@ def _humanise_note(
         return (line_description or je_description or f"{month_label} — {cat} reversal").strip()
     if src == SAVINGS_TO_LOAN_SOURCE:
         return (line_description or f"{month_label} — Savings used to pay loan for {who}").strip()
+    if src in ("year_close", "year_close_loan"):
+        return (line_description or je_description or "Year-end close").strip()
     if src == "penalty":
         return f"{month_label} — {cat} charged to {who}".strip(" —")
     if src == "penalty_reversal":
@@ -273,7 +275,7 @@ def list_member_transactions(db: Session, member_id: UUID) -> dict:
             ),
             "reversed_at": reversed_at,
             "reversal_reason": reversal_reason,
-            "can_act": is_live and je.source_type != SAVINGS_TO_LOAN_SOURCE,
+            "can_act": is_live and je.source_type not in (SAVINGS_TO_LOAN_SOURCE, "year_close", "year_close_loan"),
         })
         if is_live:
             months[m_key]["totals"][category] += signed_amount
@@ -315,6 +317,11 @@ def _load_line_and_entry(
         raise ValueError(
             "This line is the savings side of a loan payment. To undo it, use "
             "Loan State → Reverse on the matching repayment — that restores the savings too."
+        )
+    if je.source_type in ("year_close", "year_close_loan"):
+        raise ValueError(
+            "This line belongs to the year-end close. It can only be undone as a "
+            "whole from the Chairman's Year-End page."
         )
     return line, je, account
 

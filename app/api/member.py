@@ -4593,11 +4593,6 @@ def get_group_summary_report(
     sav_bf_map    = _net_balance(sav_ids,    dealing_lt=target_date)
     social_bf_map = _net_balance(social_ids, dealing_lt=target_date)
     admin_bf_map  = _net_balance(admin_ids,  dealing_lt=target_date)
-    # This-month delta (used for the interest-share weighting)
-    sav_month_map = _net_balance(sav_ids, dealing_ge=target_date, dealing_lt_strict=next_month_date)
-
-    total_savings_bf = sum(_member_val(savings_accs, sav_bf_map, m.id) for m, _ in members_users)
-
     # ── declarations for this month (any status → savings_declared display) ──
     declarations = {
         str(d.member_id): d
@@ -4635,30 +4630,16 @@ def get_group_summary_report(
     for loan in db.query(Loan).filter(Loan.member_id.in_(member_ids)).all():
         all_loans.setdefault(str(loan.member_id), []).append(loan)
 
-    # ── interest income: accrues monthly from all active outstanding loans ────
-    # When a loan is issued the monthly interest (amount × rate%) is the group's
-    # income pool. It accrues every month the loan remains outstanding.
-    total_interest_month = float(
-        db.query(sqlfunc.sum(Loan.loan_amount * Loan.percentage_interest / 100))
-        .filter(
-            Loan.disbursement_date < next_month_date,
-            Loan.disbursement_date.isnot(None),
-            Loan.loan_status.in_([LoanStatus.OPEN, LoanStatus.DISBURSED])
-        )
-        .scalar() or 0
-    )
-    # BF = monthly interest from all loans that were disbursed before this month
-    # (regardless of current status — they generated income while active)
-    total_interest_bf = float(
-        db.query(sqlfunc.sum(Loan.loan_amount * Loan.percentage_interest / 100))
-        .filter(
-            Loan.disbursement_date < target_date,
-            Loan.disbursement_date.isnot(None)
-        )
-        .scalar() or 0
-    )
-    # Total approved deposits this month — the distribution denominator
-    total_group_deposited = sum(_member_val(savings_accs, sav_month_map, m.id) for m, _ in members_users)
+    # ── profit share ("interest earned"), the Treasurer's method ──────────────
+    # Each month of the financial year (Dec–Nov), the interest charged on the
+    # loans given out that month is shared between members in proportion to
+    # their savings at the end of that month. Interest B/F is the profit carried
+    # in from last year plus the member's shares for the earlier months of this
+    # financial year.
+    from app.services.profit_share import compute_profit_shares, profit_brought_forward
+    profit_month = target_date.replace(day=1)
+    profit_shares = compute_profit_shares(db, profit_month)["shares"]
+    profit_bf = profit_brought_forward(db, profit_month)
 
     # ── penalties approved this month ─────────────────────────────────────────
     penalty_types_map = {str(pt.id): pt for pt in db.query(PenaltyType).all()}
@@ -4681,8 +4662,8 @@ def get_group_summary_report(
         social_fund_bf  = _member_val(social_accs, social_bf_map, member.id)
         admin_fund_bf   = _member_val(admin_accs,  admin_bf_map,  member.id)
 
-        interest_bf = round((savings_bf / total_savings_bf) * total_interest_bf, 2) \
-            if total_savings_bf > 0 else 0.0
+        member_shares = profit_shares.get(member.id, {})
+        interest_bf = float(profit_bf.get(member.id, 0)) + float(sum(v for mo, v in member_shares.items() if mo < profit_month))
 
         loan_amount_total = sum(float(l.loan_amount) for l in all_loans.get(mid, []))
         loan_bf = max(0.0, loan_amount_total - prior_repayments_by_member.get(mid, 0.0))
@@ -4713,11 +4694,9 @@ def get_group_summary_report(
             + repayment_interest
         )
 
-        # Interest earned = member's share of this month's loan interest income,
-        # weighted by their savings deposit for the month (not the full declaration)
-        savings_deposited = _member_val(savings_accs, sav_month_map, member.id)
-        interest_earned = round((savings_deposited / total_group_deposited) * total_interest_month, 2) \
-            if total_group_deposited > 0 else 0.0
+        # Interest earned = member's share of the interest on loans given out
+        # this month, weighted by their savings at the end of the month.
+        interest_earned = float(member_shares.get(profit_month, 0))
 
         loan_applied = interest_on_loan_applied = 0.0
         for loan in all_loans.get(mid, []):

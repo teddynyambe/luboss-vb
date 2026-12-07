@@ -2890,3 +2890,132 @@ def initialize_ledger(
         "created": created,
         "already_existed": already_exists,
     }
+
+
+# ---------------------------------------------------------------------------
+# Year-end close: share-out, opening balances and the new financial year
+# ---------------------------------------------------------------------------
+
+def _plain(value):
+    """Decimals (and nested containers of them) to JSON-friendly floats."""
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    return value
+
+
+class YearEndParams(BaseModel):
+    retention_pct: float = 10
+    surcharge_pct: float = 5
+    min_loans: int = 4
+    # member_id -> True (apply the surcharge) / False (exempt), overriding the loan count
+    surcharge_overrides: dict[str, bool] = {}
+    # members leaving the group: paid out in full (no retention) and made inactive
+    leaving_member_ids: list[str] = []
+
+
+class YearEndCloseRequest(YearEndParams):
+    cycle_id: str
+    reason: str
+    expected_total_payout: float
+
+
+class YearEndUndoRequest(BaseModel):
+    cycle_id: str
+    reason: str
+
+
+@router.get("/year-end/status")
+def year_end_status_endpoint(
+    current_user: User = Depends(require_any_role("Chairman", "Vice-Chairman")),
+    db: Session = Depends(get_db),
+):
+    from app.services.year_end import year_end_status
+    return _plain(year_end_status(db))
+
+
+@router.post("/year-end/preview")
+def year_end_preview(
+    body: YearEndParams,
+    current_user: User = Depends(require_any_role("Chairman", "Vice-Chairman")),
+    db: Session = Depends(get_db),
+):
+    """Every member's year-end figures for the active year. Posts nothing."""
+    from app.models.cycle import Cycle, CycleStatus
+    from app.services.year_end import build_year_end
+    cycle = db.query(Cycle).filter(Cycle.status == CycleStatus.ACTIVE).first()
+    if not cycle:
+        raise HTTPException(status_code=400, detail="There is no active year to close.")
+    try:
+        plan = build_year_end(
+            db, cycle,
+            retention_pct=Decimal(str(body.retention_pct)),
+            surcharge_pct=Decimal(str(body.surcharge_pct)),
+            min_loans=body.min_loans,
+            surcharge_overrides=body.surcharge_overrides,
+            leaving_member_ids=body.leaving_member_ids,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return _plain(plan)
+
+
+@router.post("/year-end/close")
+def year_end_close(
+    body: YearEndCloseRequest,
+    current_user: User = Depends(require_any_role("Chairman", "Vice-Chairman")),
+    db: Session = Depends(get_db),
+):
+    """Post the share-out, keep the retention as opening balances, close the
+    year and open the next one. All or nothing."""
+    from app.services.year_end import close_year
+    from app.core.audit import write_audit_log
+    try:
+        result = close_year(
+            db, UUID(body.cycle_id), current_user.id, body.reason,
+            retention_pct=Decimal(str(body.retention_pct)),
+            surcharge_pct=Decimal(str(body.surcharge_pct)),
+            min_loans=body.min_loans,
+            surcharge_overrides=body.surcharge_overrides,
+            expected_total_payout=Decimal(str(body.expected_total_payout)),
+            leaving_member_ids=body.leaving_member_ids,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    t = result["totals"]
+    write_audit_log(
+        user_name=f"{current_user.first_name or ''} {current_user.last_name or ''}".strip(),
+        user_role=current_user.role.value if current_user.role else "chairman",
+        action="Year-end close",
+        details=(
+            f"closed={result['closed_year']} opened={result['new_year']} members={result['members']} left={result['members_left']} "
+            f"retention={body.retention_pct}% surcharge={body.surcharge_pct}% min_loans={body.min_loans} "
+            f"profit={t['profit']} payout={t['payout']} opening_savings={t['opening_savings']} "
+            f"still_owed={t['still_owed']} reason={result['reason'][:120]}"
+        ),
+    )
+    return _plain(result)
+
+
+@router.post("/year-end/undo")
+def year_end_undo(
+    body: YearEndUndoRequest,
+    current_user: User = Depends(require_any_role("Chairman", "Vice-Chairman")),
+    db: Session = Depends(get_db),
+):
+    from app.services.year_end import undo_year_close
+    from app.core.audit import write_audit_log
+    try:
+        result = undo_year_close(db, UUID(body.cycle_id), current_user.id, body.reason)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    write_audit_log(
+        user_name=f"{current_user.first_name or ''} {current_user.last_name or ''}".strip(),
+        user_role=current_user.role.value if current_user.role else "chairman",
+        action="Year-end close undone",
+        details=f"year={result['year']} entries={result['entries_reversed']} loans_reopened={result['loans_reopened']} reason={result['reason'][:120]}",
+    )
+    return result
