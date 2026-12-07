@@ -1070,7 +1070,7 @@ export default function ManageCyclesPage() {
             <ul className="list-disc list-inside space-y-1 ml-2">
               <li>New cycles are created as <strong>DRAFT</strong> - they are not automatically activated</li>
               <li>Click <strong>Activate</strong> to make a cycle active (automatically deactivates other active cycles)</li>
-              <li>Click <strong>Close Cycle</strong> when a cycle ends (can be reopened if needed)</li>
+              <li>Use <strong>Year-End Close</strong> when the year ends: it shares out the profit, sets opening balances and opens the next cycle with the same settings</li>
               <li>Click <strong>Reopen</strong> to change a closed cycle back to DRAFT status</li>
               <li>Only one cycle can be <strong>ACTIVE</strong> at a time</li>
               <li>Cycles from previous years cannot be activated or reopened</li>
@@ -1156,13 +1156,15 @@ export default function ManageCyclesPage() {
                         </button>
                       )}
                       {cycle.status === 'active' && (
-                        <button
-                          onClick={() => handleClose(cycle.id)}
-                          disabled={closing === cycle.id}
-                          className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-semibold transition-colors"
+                        // The year is closed from the Year-End page, which shares out the
+                        // profit, sets opening balances and opens the next cycle. A plain
+                        // "close" here would do none of that.
+                        <Link
+                          href="/dashboard/chairman/year-end"
+                          className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 text-sm font-semibold transition-colors text-center"
                         >
-                          {closing === cycle.id ? 'Closing...' : 'Close Cycle'}
-                        </button>
+                          Year-End Close
+                        </Link>
                       )}
                       {cycle.status === 'closed' && canActivateOrReopen(cycle) && (
                         <button

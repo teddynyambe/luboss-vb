@@ -2919,6 +2919,8 @@ class YearEndParams(BaseModel):
     keep_in_pct: dict[str, float] = {}
     # member_id -> kwacha amount of their payout to leave in savings (instead of a percentage)
     keep_in_amount: dict[str, float] = {}
+    # member_id -> percentage of their profit that remains in the group, replacing retention_pct for them
+    retention_overrides: dict[str, float] = {}
 
 
 class YearEndCloseRequest(YearEndParams):
@@ -2963,6 +2965,7 @@ def year_end_preview(
             leaving_member_ids=body.leaving_member_ids,
             keep_in_pct=body.keep_in_pct,
             keep_in_amount=body.keep_in_amount,
+            retention_overrides=body.retention_overrides,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -2990,6 +2993,7 @@ def year_end_close(
             leaving_member_ids=body.leaving_member_ids,
             keep_in_pct=body.keep_in_pct,
             keep_in_amount=body.keep_in_amount,
+            retention_overrides=body.retention_overrides,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

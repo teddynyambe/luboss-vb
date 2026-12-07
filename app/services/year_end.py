@@ -166,8 +166,15 @@ def build_year_end(
     leaving_member_ids: Optional[list] = None,
     keep_in_pct: Optional[Dict[str, object]] = None,
     keep_in_amount: Optional[Dict[str, object]] = None,
+    retention_overrides: Optional[Dict[str, object]] = None,
 ) -> dict:
     """Work out every member's year-end figures. Reads only; posts nothing.
+
+    ``retention_overrides`` maps a member id to the percentage of their profit
+    that remains in the group, for members who want a different split from the
+    standard ``retention_pct`` (for example 90 to be paid only 10% of their
+    profit). The rest of the profit, and their savings, are paid out after
+    dues and loans.
 
     ``keep_in_amount`` is the same choice as ``keep_in_pct`` given as a kwacha
     amount instead of a percentage; a member has one or the other. If the
@@ -197,6 +204,12 @@ def build_year_end(
             raise ValueError("The share of a payout kept in the group must be between 0 and 100 percent.")
         if pct > 0:
             keep_in[str(member_key)] = pct
+    own_retention: Dict[str, Decimal] = {}
+    for member_key, pct in (retention_overrides or {}).items():
+        pct = Decimal(str(pct if pct is not None else 0))
+        if not (0 <= pct <= 100):
+            raise ValueError("The share of profit that remains in the group must be between 0 and 100 percent.")
+        own_retention[str(member_key)] = pct
     keep_amounts: Dict[str, Decimal] = {}
     for member_key, amount in (keep_in_amount or {}).items():
         amount = _q(amount)
@@ -259,7 +272,9 @@ def build_year_end(
         positive_profit = max(ZERO, profit_share)
         surcharge = _q(positive_profit * surcharge_pct / 100) if surcharged else ZERO
         is_leaving = str(member_id) in leaving
-        retention = ZERO if is_leaving else _q(positive_profit * retention_pct / 100)
+        member_retention_pct = ZERO if is_leaving else own_retention.get(str(member_id), retention_pct)
+        # The surcharge comes off the profit first, so no more than the rest can remain.
+        retention = min(_q(positive_profit * member_retention_pct / 100), positive_profit - surcharge)
         net_profit = profit_share - surcharge
 
         # What can be used for dues and payout once the retention is set aside.
@@ -300,6 +315,8 @@ def build_year_end(
             "surcharged": bool(surcharged),
             "surcharge": surcharge,
             "retention": retention,
+            "retention_pct": member_retention_pct,
+            "retention_overridden": (not is_leaving) and str(member_id) in own_retention,
             "social_due": social_due, "social_paid": social_paid,
             "admin_due": admin_due, "admin_paid": admin_paid,
             "loan_due": loan_due, "loan_paid": loan_paid,
@@ -370,6 +387,7 @@ def build_year_end(
         "leaving_member_ids": sorted(leaving),
         "keep_in_pct": dict(sorted(keep_in.items())),
         "keep_in_amount": dict(sorted(keep_amounts.items())),
+        "retention_overrides": dict(sorted(own_retention.items())),
         "bank_balance": bank_balance,
         "members": rows,
         "totals": totals,
@@ -405,6 +423,7 @@ def close_year(
     leaving_member_ids: Optional[list] = None,
     keep_in_pct: Optional[Dict[str, object]] = None,
     keep_in_amount: Optional[Dict[str, object]] = None,
+    retention_overrides: Optional[Dict[str, object]] = None,
 ) -> dict:
     """Post the year-end close and open the next financial year. One transaction."""
     reason = (reason or "").strip()
@@ -421,7 +440,7 @@ def close_year(
     if date.today() < fy_end:
         raise ValueError("The financial year has not ended yet.")
 
-    plan = build_year_end(db, cycle, retention_pct, surcharge_pct, min_loans, surcharge_overrides, leaving_member_ids, keep_in_pct, keep_in_amount)
+    plan = build_year_end(db, cycle, retention_pct, surcharge_pct, min_loans, surcharge_overrides, leaving_member_ids, keep_in_pct, keep_in_amount, retention_overrides)
     if expected_total_payout is not None and _q(expected_total_payout) != _q(plan["totals"]["payout"]):
         raise ValueError(
             "The figures have changed since the preview was loaded. Refresh the preview and check it again."

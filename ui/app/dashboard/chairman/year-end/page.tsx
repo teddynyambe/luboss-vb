@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import UserMenu from '@/components/UserMenu';
@@ -12,7 +12,8 @@ interface MemberRow {
   savings: number;
   profit: number;
   leaving: boolean;
-  keep_pct: number;
+  retention_pct: number;
+  retention_overridden: boolean;
   keep_amount: number;
   kept_in: number;
   loans_taken: number;
@@ -55,10 +56,24 @@ interface ClosedStatus {
   };
 }
 
-// What each member leaves in the group: a percentage of their payout, or a kwacha amount.
+// Per-member choices: pct = share of their profit that remains (instead of the standard
+// retention); amount = extra kwacha of their payout left in savings.
 interface KeepIn {
   pct: Record<string, number>;
   amount: Record<string, number>;
+}
+
+// The Chairman's choices are kept in this browser while they work, so a page
+// reload or an expired login does not lose them. Cleared once the year is closed.
+const DRAFT_KEY = 'yearEndDraft';
+
+interface Draft {
+  retentionPct: string;
+  surchargePct: string;
+  minLoans: string;
+  overrides: Record<string, boolean>;
+  leaving: string[];
+  keepIn: KeepIn;
 }
 
 const money = (n: number) =>
@@ -86,45 +101,80 @@ export default function YearEndPage() {
   const [undoOpen, setUndoOpen] = useState(false);
   const [undoReason, setUndoReason] = useState('');
 
-  const params = useCallback(
-    (ov: Record<string, boolean>, lv: string[], ki: KeepIn) => ({
-      retention_pct: Number(retentionPct) || 0,
-      surcharge_pct: Number(surchargePct) || 0,
-      min_loans: Number(minLoans) || 0,
-      surcharge_overrides: ov,
-      leaving_member_ids: lv,
-      keep_in_pct: ki.pct,
-      keep_in_amount: ki.amount,
-    }),
-    [retentionPct, surchargePct, minLoans],
-  );
+  const params = (d: Draft) => ({
+    retention_pct: Number(d.retentionPct) || 0,
+    surcharge_pct: Number(d.surchargePct) || 0,
+    min_loans: Number(d.minLoans) || 0,
+    surcharge_overrides: d.overrides,
+    leaving_member_ids: d.leaving,
+    retention_overrides: d.keepIn.pct,
+    keep_in_amount: d.keepIn.amount,
+  });
 
-  const loadStatus = useCallback(async () => {
+  const draftOf = (ov: Record<string, boolean>, lv: string[], ki: KeepIn): Draft => ({
+    retentionPct, surchargePct, minLoans, overrides: ov, leaving: lv, keepIn: ki,
+  });
+
+  const loadStatus = async () => {
     const res = await api.get<ClosedStatus>('/api/chairman/year-end/status');
     if (res.data) setStatus(res.data);
-  }, []);
+  };
 
-  const loadPreview = useCallback(
-    async (ov: Record<string, boolean>, lv: string[], ki: KeepIn) => {
-      setLoading(true);
-      setError(null);
-      const res = await api.post<Plan>('/api/chairman/year-end/preview', params(ov, lv, ki));
-      if (res.data) setPlan(res.data);
-      else {
-        setPlan(null);
-        setError(res.error || 'Could not load the year-end figures.');
-      }
-      setLoading(false);
-    },
-    [params],
-  );
+  const loadDraft = async (d: Draft) => {
+    setLoading(true);
+    setError(null);
+    try {
+      localStorage.setItem(DRAFT_KEY, JSON.stringify(d));
+    } catch {
+      // Saving the draft is a convenience; the page works without it.
+    }
+    const res = await api.post<Plan>('/api/chairman/year-end/preview', params(d));
+    if (res.data) setPlan(res.data);
+    else {
+      setPlan(null);
+      setError(res.error || 'Could not load the year-end figures.');
+    }
+    setLoading(false);
+  };
+
+  const loadPreview = (ov: Record<string, boolean>, lv: string[], ki: KeepIn) => loadDraft(draftOf(ov, lv, ki));
 
   useEffect(() => {
+    let draft: Draft = {
+      retentionPct: '10', surchargePct: '5', minLoans: '4',
+      overrides: {}, leaving: [], keepIn: { pct: {}, amount: {} },
+    };
+    try {
+      const saved = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null');
+      if (saved && saved.keepIn && saved.overrides && Array.isArray(saved.leaving)) {
+        draft = { ...draft, ...saved, keepIn: { pct: saved.keepIn.pct || {}, amount: saved.keepIn.amount || {} } };
+        const touched = Object.keys(draft.overrides).length + draft.leaving.length
+          + Object.keys(draft.keepIn.pct).length + Object.keys(draft.keepIn.amount).length;
+        if (touched > 0) setNotice(`Your earlier choices for ${touched} member setting(s) were restored. Use "Reset choices" to start again.`);
+      }
+    } catch {
+      // A damaged draft is ignored.
+    }
+    setRetentionPct(draft.retentionPct);
+    setSurchargePct(draft.surchargePct);
+    setMinLoans(draft.minLoans);
+    setOverrides(draft.overrides);
+    setLeaving(draft.leaving);
+    setKeepIn(draft.keepIn);
     loadStatus();
-    loadPreview({}, [], { pct: {}, amount: {} });
+    loadDraft(draft);
     // Loaded once on open; "Recalculate" reloads after the settings are changed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const resetChoices = () => {
+    const empty = { pct: {}, amount: {} };
+    setOverrides({});
+    setLeaving([]);
+    setKeepIn(empty);
+    setNotice(null);
+    loadPreview({}, [], empty);
+  };
 
   const toggleSurcharge = (row: MemberRow) => {
     const next = { ...overrides, [row.member_id]: !row.surcharged };
@@ -143,26 +193,23 @@ export default function YearEndPage() {
     loadPreview(overrides, next, keep);
   };
 
-  // A member keeps in either a percentage of their payout or a kwacha amount;
-  // entering one clears the other.
+  // pct: the share of the member's profit that remains in the group (the standard
+  // retention unless changed). amount: extra kwacha of their payout left in savings.
   const changeKeepIn = (row: MemberRow, kind: 'pct' | 'amount', value: string) => {
     let n = Math.max(0, Number(value) || 0);
     if (kind === 'pct') n = Math.min(100, n);
-    if (n === (kind === 'pct' ? row.keep_pct : row.keep_amount)) return;
+    if (n === (kind === 'pct' ? row.retention_pct : row.keep_amount)) return;
     const next = { pct: { ...keepIn.pct }, amount: { ...keepIn.amount } };
-    delete next.pct[row.member_id];
-    delete next.amount[row.member_id];
-    if (n > 0) next[kind][row.member_id] = n;
-    const stay = n > 0 ? leaving.filter((id) => id !== row.member_id) : leaving;
+    delete next[kind][row.member_id];
+    if (kind === 'pct' ? n !== (Number(retentionPct) || 0) : n > 0) next[kind][row.member_id] = n;
     setKeepIn(next);
-    setLeaving(stay);
-    loadPreview(overrides, stay, next);
+    loadPreview(overrides, leaving, next);
   };
 
   const downloadCsv = () => {
     if (!plan) return;
     const cols: [string, keyof MemberRow][] = [
-      ['Member', 'name'], ['Leaving', 'leaving'], ['% of payout remaining', 'keep_pct'], ['Amount asked to keep in', 'keep_amount'], ['Amount kept in', 'kept_in'], ['Savings', 'savings'], ['Profit', 'profit'], ['Loans taken', 'loans_taken'],
+      ['Member', 'name'], ['Leaving', 'leaving'], ['% of profit remaining', 'retention_pct'], ['Amount asked to keep in', 'keep_amount'], ['Amount kept in', 'kept_in'], ['Savings', 'savings'], ['Profit', 'profit'], ['Loans taken', 'loans_taken'],
       ['Surcharge', 'surcharge'], ['Retention (opening balance)', 'retention'],
       ['Social fund due', 'social_due'], ['Social fund paid', 'social_paid'],
       ['Admin fund due', 'admin_due'], ['Admin fund paid', 'admin_paid'],
@@ -186,7 +233,7 @@ export default function YearEndPage() {
     setError(null);
     const res = await api.post<{ closed_year: string; new_year: string; members: number }>(
       '/api/chairman/year-end/close',
-      { ...params(overrides, leaving, keepIn), cycle_id: plan.cycle.id, reason, expected_total_payout: plan.totals.payout },
+      { ...params(draftOf(overrides, leaving, keepIn)), cycle_id: plan.cycle.id, reason, expected_total_payout: plan.totals.payout },
     );
     setBusy(false);
     if (res.data) {
@@ -196,6 +243,7 @@ export default function YearEndPage() {
       setOverrides({});
       setLeaving([]);
       setKeepIn({ pct: {}, amount: {} });
+      try { localStorage.removeItem(DRAFT_KEY); } catch { /* nothing to clear */ }
       setPlan(null);
       setNotice(
         `Year ${res.data.closed_year} is closed and ${res.data.new_year} is open. ` +
@@ -203,7 +251,12 @@ export default function YearEndPage() {
       );
       loadStatus();
     } else {
-      setError(res.error || 'The year could not be closed. Nothing was posted.');
+      const expired = /401|unauthor|credential|not authenticated/i.test(res.error || '');
+      setError(
+        expired
+          ? 'Your login had expired, so the year was NOT closed and nothing was posted. Log in again and come back to this page: your choices are saved.'
+          : `${res.error || 'The year could not be closed.'} Nothing was posted.`,
+      );
       setConfirmOpen(false);
     }
   };
@@ -287,7 +340,7 @@ export default function YearEndPage() {
               </div>
               <div className="flex flex-wrap items-end gap-4">
                 <label className="text-sm font-semibold text-blue-900">
-                  Retention, % of profit
+                  Standard retention, % of profit
                   <input className={`${input} block mt-1`} type="number" min="0" max="100" value={retentionPct} onChange={(e) => setRetentionPct(e.target.value)} />
                 </label>
                 <label className="text-sm font-semibold text-blue-900">
@@ -300,6 +353,9 @@ export default function YearEndPage() {
                 </label>
                 <button onClick={() => loadPreview(overrides, leaving, keepIn)} disabled={loading} className="px-4 py-2 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700 disabled:opacity-50">
                   {loading ? 'Calculating…' : 'Recalculate'}
+                </button>
+                <button onClick={resetChoices} disabled={loading} className="px-4 py-2 rounded-lg border-2 border-blue-300 text-blue-800 font-semibold hover:bg-blue-50 disabled:opacity-50">
+                  Reset choices
                 </button>
                 <button onClick={downloadCsv} className="px-4 py-2 rounded-lg border-2 border-blue-300 text-blue-800 font-semibold hover:bg-blue-50">
                   Download CSV
@@ -334,9 +390,9 @@ export default function YearEndPage() {
                   <tr className="bg-blue-100 border-b-2 border-blue-300">
                     <th className="p-2 text-left font-semibold text-blue-900">Member</th>
                     <th className={th} title="Tick members who are leaving the group. They are paid out in full, with nothing retained, and their account is disabled when the year is closed.">Leaving</th>
-                    <th className={th} title="Percentage of what is payable to the member that is paid out in cash. The rest remains in the group as opening balance. Changing this sets Remains % to the difference, and the other way round.">Payout %</th>
-                    <th className={th} title="Percentage of the member's payout they want to leave in the group. That part stays in savings as opening balance and the rest is paid out. 0 = paid out in full, 100 = no payout. Dues and loans are deducted first.">Remains %</th>
-                    <th className={th} title="Kwacha amount of the member's payout they want to leave in the group, instead of a percentage. If it is more than their payout, the whole payout is kept in.">Remains K</th>
+                    <th className={th} title="Percentage of the member's profit that is paid out. The rest remains in the group as their opening balance. Changing this sets Remains % to the difference, and the other way round. Savings are paid out separately, after dues and loans.">Payout %</th>
+                    <th className={th} title="Percentage of the member's profit that remains in the group as their opening balance. The standard figure is the retention set above; change it here for a member who wants a different split.">Remains %</th>
+                    <th className={th} title="Extra kwacha of the member's payout they want to leave in the group, on top of the profit that remains. If it is more than their payout, the whole payout is kept in.">Remains K</th>
                     <th className={th}>Savings</th>
                     <th className={th}>Profit</th>
                     <th className={th}>Loans</th>
@@ -362,31 +418,26 @@ export default function YearEndPage() {
                         <input type="checkbox" checked={m.leaving} onChange={() => toggleLeaving(m)} disabled={loading || m.status !== 'active'} aria-label={`${m.name} is leaving the group`} />
                       </td>
                       {(['payout', 'remains'] as const).map((side) => {
-                        // Share of what is payable (after retention, dues and loans) that
-                        // actually remains, whichever way it was entered.
-                        const payable = m.payout + m.kept_in;
-                        const remainsNow = payable > 0 ? Math.round((m.kept_in / payable) * 1000) / 10 : 0;
-                        const shown = side === 'remains' ? remainsNow : Math.round((100 - remainsNow) * 10) / 10;
+                        // Split of the member's profit: what remains in the group and what is paid out.
+                        const shown = side === 'remains' ? m.retention_pct : 100 - m.retention_pct;
                         return (
                           <td key={side} className={td}>
                             <input
-                              key={`${m.member_id}-${side}-${m.keep_pct}-${m.keep_amount}`}
+                              key={`${m.member_id}-${side}-${m.retention_pct}`}
                               type="number"
                               min="0"
                               max="100"
                               step="1"
-                              defaultValue={m.keep_pct > 0 ? (side === 'remains' ? m.keep_pct : 100 - m.keep_pct) : ''}
-                              placeholder={String(shown)}
+                              defaultValue={shown}
                               onBlur={(e) => {
-                                // An untouched empty box changes nothing (it only shows the current split).
-                                if (e.target.value === '' && m.keep_pct === 0) return;
-                                const typed = e.target.value === '' ? (side === 'remains' ? 0 : 100) : Number(e.target.value) || 0;
+                                if (e.target.value === '') { e.target.value = String(shown); return; }
+                                const typed = Math.min(100, Math.max(0, Number(e.target.value) || 0));
                                 changeKeepIn(m, 'pct', String(side === 'remains' ? typed : 100 - typed));
                               }}
                               onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
                               disabled={loading || m.leaving}
-                              aria-label={side === 'remains' ? `Percentage of ${m.name}'s payout that remains in the group` : `Percentage of ${m.name}'s payout paid in cash`}
-                              className="w-16 px-2 py-1 border-2 border-blue-300 rounded text-right"
+                              aria-label={side === 'remains' ? `Percentage of ${m.name}'s profit that remains in the group` : `Percentage of ${m.name}'s profit paid out`}
+                              className={`w-16 px-2 py-1 border-2 rounded text-right ${m.retention_overridden ? 'border-amber-400 bg-amber-50' : 'border-blue-300'}`}
                             />
                           </td>
                         );
