@@ -17,6 +17,36 @@ export default function SettingsPage() {
   const [newTerm, setNewTerm] = useState('');
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [session, setSession] = useState<{ minutes: number; default: number; min: number; max: number } | null>(null);
+  const [sessionMinutes, setSessionMinutes] = useState('');
+  const [sessionMessage, setSessionMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [savingSession, setSavingSession] = useState(false);
+
+  useEffect(() => {
+    api.get<{ minutes: number; default: number; min: number; max: number }>('/api/chairman/settings/session').then((res) => {
+      if (res.data) {
+        setSession(res.data);
+        setSessionMinutes(String(res.data.minutes));
+      }
+    });
+  }, []);
+
+  const saveSession = async () => {
+    setSavingSession(true);
+    setSessionMessage(null);
+    const res = await api.put<{ minutes: number; default: number; min: number; max: number }>(
+      '/api/chairman/settings/session',
+      { minutes: Math.round(Number(sessionMinutes)) || 0 },
+    );
+    if (res.data) {
+      setSession(res.data);
+      setSessionMinutes(String(res.data.minutes));
+      setSessionMessage({ type: 'success', text: `Saved. Logins now last ${res.data.minutes} minutes. This applies the next time each person logs in.` });
+    } else {
+      setSessionMessage({ type: 'error', text: res.error || 'Could not save the login time.' });
+    }
+    setSavingSession(false);
+  };
 
   useEffect(() => {
     fetchTerms();
@@ -129,6 +159,43 @@ export default function SettingsPage() {
                 </button>
               </div>
             </>
+          )}
+        </div>
+
+        <div className="card mt-6">
+          <h2 className="text-xl font-bold text-blue-900 mb-2">Login Time</h2>
+          <p className="text-sm text-blue-700 mb-6">
+            How long a person stays logged in before they have to sign in again. A longer time is more convenient for long jobs such as the year-end close; a shorter time is safer on shared computers.
+          </p>
+          {sessionMessage && (
+            <div className={`mb-4 px-4 py-3 rounded-lg text-sm font-medium ${sessionMessage.type === 'success' ? 'bg-green-100 text-green-800 border border-green-300' : 'bg-red-100 text-red-800 border border-red-300'}`}>
+              {sessionMessage.text}
+            </div>
+          )}
+          {!session ? (
+            <p className="text-blue-600 text-sm">Loading…</p>
+          ) : (
+            <div className="flex flex-wrap gap-3 items-center">
+              <input
+                type="number"
+                inputMode="numeric"
+                min={session.min}
+                max={session.max}
+                value={sessionMinutes}
+                onChange={(e) => setSessionMinutes(e.target.value)}
+                aria-label="Login time in minutes"
+                className="w-32 px-3 py-2 border-2 border-blue-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                onKeyDown={(e) => e.key === 'Enter' && saveSession()}
+              />
+              <span className="text-sm text-blue-700">minutes ({session.min} to {session.max}; standard is {session.default})</span>
+              <button
+                onClick={saveSession}
+                disabled={savingSession || Number(sessionMinutes) === session.minutes}
+                className="px-5 py-2 bg-gradient-to-br from-blue-500 to-blue-600 text-white rounded-lg font-semibold text-sm hover:from-blue-600 hover:to-blue-700 border-2 border-blue-600 transition-all disabled:opacity-50"
+              >
+                {savingSession ? 'Saving…' : 'Save'}
+              </button>
+            </div>
           )}
         </div>
       </main>

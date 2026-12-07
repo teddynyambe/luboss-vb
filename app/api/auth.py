@@ -84,7 +84,7 @@ def login(credentials: UserLogin, db: Session = Depends(get_db)):
             detail="Incorrect email or password"
         )
 
-    access_token = create_access_token_for_user(user)
+    access_token = create_access_token_for_user(user, db)
     user_name = f"{user.first_name or ''} {user.last_name or ''}".strip() or user.email
     user_role = user.role.value if user.role else "member"
     write_audit_log(user_name=user_name, user_role=user_role, action="Login", details=f"email={user.email}")

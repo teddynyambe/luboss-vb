@@ -191,9 +191,48 @@ def create_user(
         )
 
 
-def create_access_token_for_user(user: User) -> str:
+SESSION_MINUTES_KEY = "session_minutes"
+SESSION_MINUTES_DEFAULT = 120   # used until the Chairman sets a value
+SESSION_MINUTES_MIN = 15
+SESSION_MINUTES_MAX = 720       # 12 hours
+
+
+def get_session_minutes(db: Session = None) -> int:
+    """How long a login lasts, in minutes: the Chairman's setting if there is
+    one (Chairman dashboard, Settings), otherwise the default."""
+    if db is not None:
+        from app.models.system import SystemSettings
+        row = db.query(SystemSettings).filter(SystemSettings.setting_key == SESSION_MINUTES_KEY).first()
+        try:
+            if row and row.setting_value:
+                return max(SESSION_MINUTES_MIN, min(SESSION_MINUTES_MAX, int(row.setting_value)))
+        except (TypeError, ValueError):
+            pass
+    return SESSION_MINUTES_DEFAULT
+
+
+def set_session_minutes(db: Session, minutes: int, user_id=None) -> int:
+    from app.models.system import SystemSettings
+    if not (SESSION_MINUTES_MIN <= minutes <= SESSION_MINUTES_MAX):
+        raise ValueError(
+            f"Login time must be between {SESSION_MINUTES_MIN} and {SESSION_MINUTES_MAX} minutes."
+        )
+    row = db.query(SystemSettings).filter(SystemSettings.setting_key == SESSION_MINUTES_KEY).first()
+    if not row:
+        row = SystemSettings(
+            setting_key=SESSION_MINUTES_KEY, setting_type="security",
+            description="How long a login lasts before the user must sign in again, in minutes",
+        )
+        db.add(row)
+    row.setting_value = str(minutes)
+    row.updated_by = user_id
+    db.commit()
+    return minutes
+
+
+def create_access_token_for_user(user: User, db: Session = None) -> str:
     """Create access token for user."""
-    access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    access_token_expires = timedelta(minutes=get_session_minutes(db))
     return create_access_token(
         data={"sub": str(user.id)},
         expires_delta=access_token_expires

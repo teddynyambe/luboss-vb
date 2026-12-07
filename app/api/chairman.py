@@ -2750,6 +2750,53 @@ def _loan_terms_list(db: Session):
     return [{"term_months": t.term_months, "sort_order": t.sort_order} for t in terms]
 
 
+class SessionSetting(BaseModel):
+    minutes: int
+
+
+def _session_payload(db: Session) -> dict:
+    from app.services.auth import (
+        get_session_minutes, SESSION_MINUTES_DEFAULT, SESSION_MINUTES_MIN, SESSION_MINUTES_MAX,
+    )
+    return {
+        "minutes": get_session_minutes(db),
+        "default": SESSION_MINUTES_DEFAULT,
+        "min": SESSION_MINUTES_MIN,
+        "max": SESSION_MINUTES_MAX,
+    }
+
+
+@router.get("/settings/session")
+def get_session_setting(
+    current_user: User = Depends(require_any_role("Chairman", "Vice-Chairman")),
+    db: Session = Depends(get_db)
+):
+    """How long a login lasts before the user must sign in again."""
+    return _session_payload(db)
+
+
+@router.put("/settings/session")
+def update_session_setting(
+    body: SessionSetting,
+    current_user: User = Depends(require_any_role("Chairman", "Vice-Chairman")),
+    db: Session = Depends(get_db)
+):
+    """Change how long a login lasts. Applies to logins made after the change."""
+    from app.services.auth import set_session_minutes
+    from app.core.audit import write_audit_log
+    try:
+        set_session_minutes(db, body.minutes, current_user.id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    write_audit_log(
+        user_name=f"{current_user.first_name or ''} {current_user.last_name or ''}".strip(),
+        user_role=current_user.role.value if current_user.role else "chairman",
+        action="Login time changed",
+        details=f"minutes={body.minutes}",
+    )
+    return _session_payload(db)
+
+
 @router.get("/settings/loan-terms")
 def get_loan_terms(
     current_user: User = Depends(get_current_user),
