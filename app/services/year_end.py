@@ -164,13 +164,19 @@ def build_year_end(
     min_loans: int = 4,
     surcharge_overrides: Optional[Dict[str, bool]] = None,
     leaving_member_ids: Optional[list] = None,
-    rollover_member_ids: Optional[list] = None,
+    keep_in_pct: Optional[Dict[str, object]] = None,
+    keep_in_amount: Optional[Dict[str, object]] = None,
 ) -> dict:
     """Work out every member's year-end figures. Reads only; posts nothing.
 
-    Members in ``rollover_member_ids`` do not want a cash payout: after their
-    dues and loans are deducted, everything that is left stays in their
-    savings as their opening balance.
+    ``keep_in_amount`` is the same choice as ``keep_in_pct`` given as a kwacha
+    amount instead of a percentage; a member has one or the other. If the
+    amount is more than their payout, the whole payout is kept in.
+
+    ``keep_in_pct`` maps a member id to the percentage (0-100) of their payout
+    they want to leave in the group. That share of what is left after the
+    retention, dues and loans stays in their savings as part of their opening
+    balance; the rest is paid out. 100 means no cash payout at all.
 
     Members in ``leaving_member_ids`` are leaving the group: nothing is
     retained for them (they are paid out in full) and the close makes their
@@ -184,9 +190,24 @@ def build_year_end(
         raise ValueError("Retention and surcharge together cannot be more than 100% of the profit.")
     overrides = surcharge_overrides or {}
     leaving = {str(m) for m in (leaving_member_ids or [])}
-    rollover = {str(m) for m in (rollover_member_ids or [])}
-    if leaving & rollover:
-        raise ValueError("A member cannot both leave the group and keep their money in as an opening balance.")
+    keep_in: Dict[str, Decimal] = {}
+    for member_key, pct in (keep_in_pct or {}).items():
+        pct = Decimal(str(pct or 0))
+        if not (0 <= pct <= 100):
+            raise ValueError("The share of a payout kept in the group must be between 0 and 100 percent.")
+        if pct > 0:
+            keep_in[str(member_key)] = pct
+    keep_amounts: Dict[str, Decimal] = {}
+    for member_key, amount in (keep_in_amount or {}).items():
+        amount = _q(amount)
+        if amount < 0:
+            raise ValueError("The amount of a payout kept in the group cannot be negative.")
+        if amount > 0:
+            keep_amounts[str(member_key)] = amount
+    if set(keep_in) & set(keep_amounts):
+        raise ValueError("Give either a percentage or an amount to keep in for a member, not both.")
+    if leaving & (set(keep_in) | set(keep_amounts)):
+        raise ValueError("A member who is leaving the group cannot keep part of their payout in as an opening balance.")
 
     fy_first, fy_end = financial_year_of(cycle)
     last_month = date(fy_end.year, fy_end.month, 1) - timedelta(days=1)
@@ -256,8 +277,10 @@ def build_year_end(
                 "clears_loan": pay_p == l["principal"] and pay_i == l["interest"],
             })
         loan_paid = sum((p["principal_paid"] + p["interest_paid"] for p in loan_payments), ZERO)
-        keeps_savings = str(member_id) in rollover
-        payout = ZERO if keeps_savings else available
+        keep_pct = keep_in.get(str(member_id), ZERO)
+        keep_amount = keep_amounts.get(str(member_id), ZERO)
+        kept_in = min(keep_amount, available) if keep_amount > 0 else _q(available * keep_pct / 100)
+        payout = available - kept_in
         opening_savings = savings + net_profit - social_paid - admin_paid - loan_paid - payout
         still_owed = (social_due - social_paid) + (admin_due - admin_paid) + (loan_due - loan_paid)
 
@@ -269,7 +292,9 @@ def build_year_end(
             "profit": profit_share,
             "profit_brought_forward": profit_bf,
             "leaving": is_leaving,
-            "rollover": keeps_savings,
+            "keep_pct": keep_pct,
+            "keep_amount": keep_amount,
+            "kept_in": kept_in,
             "loans_taken": loans_taken,
             "below_threshold": below_threshold,
             "surcharged": bool(surcharged),
@@ -286,7 +311,7 @@ def build_year_end(
         })
     rows.sort(key=lambda r: r["name"].lower())
 
-    total_keys = ["savings", "profit", "surcharge", "retention", "social_due", "social_paid",
+    total_keys = ["kept_in", "savings", "profit", "surcharge", "retention", "social_due", "social_paid",
                   "admin_due", "admin_paid", "loan_due", "loan_paid", "payout",
                   "opening_savings", "still_owed", "net_opening_position"]
     totals = {k: sum((r[k] for r in rows), ZERO) for k in total_keys}
@@ -319,6 +344,11 @@ def build_year_end(
             f"Total cash payout (K{totals['payout']:,.2f}) is more than the Bank / Cash balance "
             f"in the books (K{bank_balance:,.2f})."
         )
+    short = [r["name"] for r in rows if r["keep_amount"] > r["kept_in"]]
+    if short:
+        warnings.append(
+            "Asked to keep in more than their payout, so their whole payout is kept in: " + ", ".join(short) + "."
+        )
     leaving_owing = [r["name"] for r in rows if r["leaving"] and r["still_owed"] > 0]
     if leaving_owing:
         warnings.append("Leaving members who still owe the group after the share-out: " + ", ".join(leaving_owing) + ".")
@@ -338,7 +368,8 @@ def build_year_end(
         "params": {"retention_pct": retention_pct, "surcharge_pct": surcharge_pct, "min_loans": min_loans},
         "profit_pool": sum(profit["pool"].values(), Decimal("0")),
         "leaving_member_ids": sorted(leaving),
-        "rollover_member_ids": sorted(rollover),
+        "keep_in_pct": dict(sorted(keep_in.items())),
+        "keep_in_amount": dict(sorted(keep_amounts.items())),
         "bank_balance": bank_balance,
         "members": rows,
         "totals": totals,
@@ -372,7 +403,8 @@ def close_year(
     surcharge_overrides: Optional[Dict[str, bool]] = None,
     expected_total_payout: Optional[Decimal] = None,
     leaving_member_ids: Optional[list] = None,
-    rollover_member_ids: Optional[list] = None,
+    keep_in_pct: Optional[Dict[str, object]] = None,
+    keep_in_amount: Optional[Dict[str, object]] = None,
 ) -> dict:
     """Post the year-end close and open the next financial year. One transaction."""
     reason = (reason or "").strip()
@@ -389,7 +421,7 @@ def close_year(
     if date.today() < fy_end:
         raise ValueError("The financial year has not ended yet.")
 
-    plan = build_year_end(db, cycle, retention_pct, surcharge_pct, min_loans, surcharge_overrides, leaving_member_ids, rollover_member_ids)
+    plan = build_year_end(db, cycle, retention_pct, surcharge_pct, min_loans, surcharge_overrides, leaving_member_ids, keep_in_pct, keep_in_amount)
     if expected_total_payout is not None and _q(expected_total_payout) != _q(plan["totals"]["payout"]):
         raise ValueError(
             "The figures have changed since the preview was loaded. Refresh the preview and check it again."

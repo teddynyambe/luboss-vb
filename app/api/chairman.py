@@ -2915,8 +2915,10 @@ class YearEndParams(BaseModel):
     surcharge_overrides: dict[str, bool] = {}
     # members leaving the group: paid out in full (no retention) and made inactive
     leaving_member_ids: list[str] = []
-    # members who want no cash payout: what is left stays in savings as their opening balance
-    rollover_member_ids: list[str] = []
+    # member_id -> percentage (0-100) of their payout to leave in savings as opening balance
+    keep_in_pct: dict[str, float] = {}
+    # member_id -> kwacha amount of their payout to leave in savings (instead of a percentage)
+    keep_in_amount: dict[str, float] = {}
 
 
 class YearEndCloseRequest(YearEndParams):
@@ -2959,7 +2961,8 @@ def year_end_preview(
             min_loans=body.min_loans,
             surcharge_overrides=body.surcharge_overrides,
             leaving_member_ids=body.leaving_member_ids,
-            rollover_member_ids=body.rollover_member_ids,
+            keep_in_pct=body.keep_in_pct,
+            keep_in_amount=body.keep_in_amount,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -2985,7 +2988,8 @@ def year_end_close(
             surcharge_overrides=body.surcharge_overrides,
             expected_total_payout=Decimal(str(body.expected_total_payout)),
             leaving_member_ids=body.leaving_member_ids,
-            rollover_member_ids=body.rollover_member_ids,
+            keep_in_pct=body.keep_in_pct,
+            keep_in_amount=body.keep_in_amount,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
