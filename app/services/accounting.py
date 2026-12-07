@@ -297,7 +297,8 @@ def get_member_social_fund_balance(
 def get_member_social_fund_payments(
     db: Session,
     member_id: UUID,
-    as_of_date: datetime = None
+    as_of_date: datetime = None,
+    since: date = None,
 ) -> Decimal:
     """Get member's net social fund balance (payments minus excess transfers).
 
@@ -323,6 +324,10 @@ def get_member_social_fund_payments(
         JournalLine.ledger_account_id == member_social_fund_account.id,
         JournalEntry.reversed_by.is_(None),
     )
+    if since:
+        # Only this financial year's payments (by reporting month).
+        q_credits = q_credits.filter(JournalEntry.dealing_month >= since)
+        q_debits = q_debits.filter(JournalEntry.dealing_month >= since)
     if as_of_date:
         q_credits = q_credits.filter(JournalEntry.entry_date <= as_of_date)
         q_debits = q_debits.filter(JournalEntry.entry_date <= as_of_date)
@@ -383,7 +388,8 @@ def get_member_admin_fund_balance(
 def get_member_admin_fund_payments(
     db: Session,
     member_id: UUID,
-    as_of_date: datetime = None
+    as_of_date: datetime = None,
+    since: date = None,
 ) -> Decimal:
     """Get member's net admin fund balance (payments minus excess transfers).
 
@@ -408,6 +414,10 @@ def get_member_admin_fund_payments(
         JournalLine.ledger_account_id == member_admin_fund_account.id,
         JournalEntry.reversed_by.is_(None),
     )
+    if since:
+        # Only this financial year's payments (by reporting month).
+        q_credits = q_credits.filter(JournalEntry.dealing_month >= since)
+        q_debits = q_debits.filter(JournalEntry.dealing_month >= since)
     if as_of_date:
         q_credits = q_credits.filter(JournalEntry.entry_date <= as_of_date)
         q_debits = q_debits.filter(JournalEntry.entry_date <= as_of_date)
@@ -554,7 +564,8 @@ def get_reconciliation_notes(
 def get_member_penalties_balance(
     db: Session,
     member_id: UUID,
-    as_of_date: datetime = None
+    as_of_date: datetime = None,
+    since: date = None,
 ) -> Decimal:
     """Total value of a member's live penalties (approved + paid +
     reversal-pending). Excludes REVERSED (voided) and PENDING (not yet
@@ -592,6 +603,9 @@ def get_member_penalties_balance(
     )
     if as_of_date:
         q = q.filter(PenaltyRecord.date_issued <= as_of_date)
+    if since:
+        # Only penalties issued in this financial year.
+        q = q.filter(PenaltyRecord.date_issued >= since)
 
     total = q.scalar()
     return Decimal(str(total)) if total is not None else Decimal("0.00")

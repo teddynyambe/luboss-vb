@@ -312,6 +312,15 @@ def get_my_status(
         active_cycle = db.query(Cycle).filter(Cycle.status == CycleStatus.ACTIVE).first()
         social_fund_required = active_cycle.social_fund_required if active_cycle and active_cycle.social_fund_required else None
         admin_fund_required = active_cycle.admin_fund_required if active_cycle and active_cycle.admin_fund_required else None
+
+        # Fund payments, penalties and the loan count on the Account Status
+        # cards are for the current financial year only; they start again
+        # from zero when a new year is opened. Savings and the loan balance
+        # carry over.
+        year_start = None
+        if active_cycle:
+            from app.services.year_end import financial_year_of
+            year_start = financial_year_of(active_cycle)[0]
         
         # Get balances from ledger
         try:
@@ -328,9 +337,9 @@ def get_my_status(
             else:
                 loan_balance = get_member_loan_balance(db, member_profile.id)
             # For Account Status display, show accumulated payments (not balance due)
-            social_fund_balance = get_member_social_fund_payments(db, member_profile.id)
-            admin_fund_balance = get_member_admin_fund_payments(db, member_profile.id)
-            penalties_balance = get_member_penalties_balance(db, member_profile.id)
+            social_fund_balance = get_member_social_fund_payments(db, member_profile.id, since=year_start)
+            admin_fund_balance = get_member_admin_fund_payments(db, member_profile.id, since=year_start)
+            penalties_balance = get_member_penalties_balance(db, member_profile.id, since=year_start)
         except Exception:
             savings_balance = Decimal("0.0")
             loan_balance = Decimal("0.0")
@@ -340,9 +349,16 @@ def get_my_status(
         
         # Get total loans count (all loans taken by member)
         try:
-            total_loans = db.query(Loan).filter(
-                Loan.member_id == member_profile.id
-            ).count()
+            loans_q = db.query(Loan).filter(Loan.member_id == member_profile.id)
+            if year_start:
+                # Loans taken this financial year (not yet disbursed ones belong
+                # to the cycle they were applied for in).
+                from sqlalchemy import or_ as _or_loans, and_ as _and_loans
+                loans_q = loans_q.filter(_or_loans(
+                    Loan.disbursement_date >= year_start,
+                    _and_loans(Loan.disbursement_date.is_(None), Loan.cycle_id == active_cycle.id),
+                ))
+            total_loans = loans_q.count()
         except Exception:
             total_loans = 0
         
@@ -2926,6 +2942,7 @@ def get_statement(
 @router.get("/transactions")
 def get_account_transactions(
     type: str,
+    scope: str = "all",
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -3295,6 +3312,7 @@ def get_account_transactions(
                     transactions.append({
                         "id": str(line.id),
                         "date": line.journal_entry.entry_date.isoformat() if line.journal_entry.entry_date else None,
+                        "dealing_month": line.journal_entry.dealing_month.isoformat() if line.journal_entry.dealing_month else None,
                         "description": line.description or line.journal_entry.description,
                         "debit": debit_val,
                         "credit": credit_val,
@@ -3335,6 +3353,7 @@ def get_account_transactions(
                     transactions.append({
                         "id": f"penalty_charge_{line.id}",
                         "date": line.journal_entry.entry_date.isoformat() if line.journal_entry.entry_date else None,
+                        "dealing_month": line.journal_entry.dealing_month.isoformat() if line.journal_entry.dealing_month else None,
                         "description": description,
                         "debit": debit_val,
                         "credit": 0.0,
@@ -3436,6 +3455,7 @@ def get_account_transactions(
                             transactions.append({
                                 "id": str(line.id),
                                 "date": line.journal_entry.entry_date.isoformat(),
+                                "dealing_month": line.journal_entry.dealing_month.isoformat() if line.journal_entry.dealing_month else None,
                                 "description": line.description or line.journal_entry.description,
                                 "debit": amount,
                                 "credit": 0.0,
@@ -3459,6 +3479,7 @@ def get_account_transactions(
                             transactions.append({
                                 "id": str(line.id),
                                 "date": line.journal_entry.entry_date.isoformat(),
+                                "dealing_month": line.journal_entry.dealing_month.isoformat() if line.journal_entry.dealing_month else None,
                                 "description": line.description or line.journal_entry.description,
                                 "debit": 0.0,
                                 "credit": credit_amount,
@@ -3472,6 +3493,7 @@ def get_account_transactions(
                             transactions.append({
                                 "id": str(line.id),
                                 "date": line.journal_entry.entry_date.isoformat(),
+                                "dealing_month": line.journal_entry.dealing_month.isoformat() if line.journal_entry.dealing_month else None,
                                 "description": line.description or line.journal_entry.description,
                                 "debit": 0.0,
                                 "credit": debit_amount,  # Show legacy debit as credit for display consistency
@@ -3485,6 +3507,7 @@ def get_account_transactions(
                             transactions.append({
                                 "id": str(line.id),
                                 "date": line.journal_entry.entry_date.isoformat(),
+                                "dealing_month": line.journal_entry.dealing_month.isoformat() if line.journal_entry.dealing_month else None,
                                 "description": "Overpayment transferred to Savings",
                                 "debit": debit_val,
                                 "credit": 0.0,
@@ -3500,6 +3523,7 @@ def get_account_transactions(
                         transactions.append({
                             "id": f"adj_{line.id}",
                             "date": line.journal_entry.entry_date.isoformat() if line.journal_entry.entry_date else None,
+                            "dealing_month": line.journal_entry.dealing_month.isoformat() if line.journal_entry.dealing_month else None,
                             "description": line.description or line.journal_entry.description or "Treasurer adjustment",
                             "debit": deb,
                             "credit": cred,
@@ -3534,6 +3558,7 @@ def get_account_transactions(
                             transactions.append({
                                 "id": str(line.id),
                                 "date": line.journal_entry.entry_date.isoformat(),
+                                "dealing_month": line.journal_entry.dealing_month.isoformat() if line.journal_entry.dealing_month else None,
                                 "description": line.description or line.journal_entry.description,
                                 "debit": amount,
                                 "credit": 0.0,
@@ -3557,6 +3582,7 @@ def get_account_transactions(
                             transactions.append({
                                 "id": str(line.id),
                                 "date": line.journal_entry.entry_date.isoformat(),
+                                "dealing_month": line.journal_entry.dealing_month.isoformat() if line.journal_entry.dealing_month else None,
                                 "description": line.description or line.journal_entry.description,
                                 "debit": 0.0,
                                 "credit": credit_amount,
@@ -3570,6 +3596,7 @@ def get_account_transactions(
                             transactions.append({
                                 "id": str(line.id),
                                 "date": line.journal_entry.entry_date.isoformat(),
+                                "dealing_month": line.journal_entry.dealing_month.isoformat() if line.journal_entry.dealing_month else None,
                                 "description": line.description or line.journal_entry.description,
                                 "debit": 0.0,
                                 "credit": debit_amount,  # Show legacy debit as credit for display consistency
@@ -3583,6 +3610,7 @@ def get_account_transactions(
                             transactions.append({
                                 "id": str(line.id),
                                 "date": line.journal_entry.entry_date.isoformat(),
+                                "dealing_month": line.journal_entry.dealing_month.isoformat() if line.journal_entry.dealing_month else None,
                                 "description": "Overpayment transferred to Savings",
                                 "debit": debit_val,
                                 "credit": 0.0,
@@ -3599,6 +3627,7 @@ def get_account_transactions(
                         transactions.append({
                             "id": f"adj_{line.id}",
                             "date": line.journal_entry.entry_date.isoformat() if line.journal_entry.entry_date else None,
+                            "dealing_month": line.journal_entry.dealing_month.isoformat() if line.journal_entry.dealing_month else None,
                             "description": line.description or line.journal_entry.description or "Treasurer adjustment",
                             "debit": deb,
                             "credit": cred,
@@ -3617,6 +3646,43 @@ def get_account_transactions(
             detail=f"Error fetching {type} transactions: {str(e)}"
         )
     
+    # scope=current_year (the Account Status cards): only this financial
+    # year's transactions, with what was carried in shown as one opening line.
+    if scope == "current_year":
+        from app.models.cycle import Cycle as _Cy, CycleStatus as _CyS
+        from app.models.ledger import LedgerAccount as _LA, JournalEntry as _JEo, JournalLine as _JLo
+        from app.services.year_end import financial_year_of as _fy_of
+        from sqlalchemy import func as _fo
+        _active = db.query(_Cy).filter(_Cy.status == _CyS.ACTIVE).first()
+        if _active:
+            _start = _fy_of(_active)[0]
+            # Ledger rows carry the reporting month they belong to; a correction
+            # posted today for an old month stays with the old year.
+            transactions = [
+                t for t in transactions
+                if (t.get("dealing_month") or t.get("date") or "")[:10] >= _start.isoformat()
+            ]
+            if type == "savings":
+                _acc = db.query(_LA).filter(
+                    _LA.member_id == member_profile.id, _LA.account_name.ilike("%savings%")
+                ).first()
+                _opening = float(
+                    db.query(_fo.coalesce(_fo.sum(_JLo.credit_amount - _JLo.debit_amount), 0))
+                    .join(_JEo, _JEo.id == _JLo.journal_entry_id)
+                    .filter(_JLo.ledger_account_id == _acc.id, _JEo.reversed_by.is_(None), _JEo.dealing_month < _start)
+                    .scalar() or 0
+                ) if _acc else 0.0
+                if abs(_opening) >= 0.005:
+                    transactions.append({
+                        "id": "opening_balance",
+                        "date": _start.isoformat(),
+                        "description": f"Opening balance brought forward into {_active.year}",
+                        "debit": 0.0,
+                        "credit": round(_opening, 2),
+                        "amount": round(_opening, 2),
+                        "is_opening_balance": True,
+                    })
+
     # Per-month loan + interest receivable balances drive the Loan Balance /
     # Interest Balance columns on the Statement page. Only meaningful for the
     # "savings" view today, but cheap to include for any type.

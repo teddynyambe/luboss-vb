@@ -164,5 +164,6 @@ export const memberApi = {
     api.get<any>('/api/member/loans/current'),
   
   getAccountTransactions: (type: 'savings' | 'penalties' | 'social_fund' | 'admin_fund') =>
-    api.get<AccountTransactionsResponse>(`/api/member/transactions?type=${type}`),
+    // The Account Status cards show the current financial year only.
+    api.get<AccountTransactionsResponse>(`/api/member/transactions?type=${type}&scope=current_year`),
 };
