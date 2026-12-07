@@ -9,12 +9,13 @@ from typing import List
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.triggers.cron import CronTrigger
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 
 from app.core.config import settings
 from app.db.base import SessionLocal
+from app.models.ledger import JournalEntry
 from app.models.transaction import (
-    Declaration, DeclarationStatus, Loan, LoanStatus,
+    Declaration, DeclarationStatus, Loan, LoanStatus, Repayment,
 )
 from app.models.cycle import Cycle, CycleStatus  # noqa: F401 — kept for future use
 from app.models.member import MemberProfile, MemberStatus
@@ -34,42 +35,41 @@ scheduler: AsyncIOScheduler | None = None
 def _close_paid_off_loans(db) -> List[dict]:
     """Find all OPEN loans where principal AND interest are fully paid, then close them.
 
+    "Paid" means the live repayments recorded against that loan cover it — the
+    same measure the Loan State page and the year-end close use. (This used to
+    add up the member's approved declarations since the loan was given, which
+    counted money that went to other loans and closed loans the Treasurer had
+    deliberately reopened.)
+
     Returns a list of dicts describing each closed loan (for the report email).
     """
     open_loans = db.query(Loan).filter(
         Loan.loan_status.in_([LoanStatus.OPEN, LoanStatus.DISBURSED]),
     ).all()
+    paid = {
+        loan_id: (Decimal(str(principal or 0)), Decimal(str(interest or 0)))
+        for loan_id, principal, interest in (
+            db.query(
+                Repayment.loan_id,
+                func.sum(Repayment.principal_amount),
+                func.sum(Repayment.interest_amount),
+            )
+            .join(JournalEntry, JournalEntry.id == Repayment.journal_entry_id)
+            .filter(JournalEntry.reversed_by.is_(None), JournalEntry.reversed_at.is_(None))
+            .group_by(Repayment.loan_id)
+            .all()
+        )
+    }
 
     closed_loans: List[dict] = []
     for loan in open_loans:
-        decl_q = db.query(Declaration).filter(
-            Declaration.member_id == loan.member_id,
-            Declaration.status == DeclarationStatus.APPROVED,
-            or_(
-                Declaration.declared_loan_repayment > 0,
-                Declaration.declared_interest_on_loan > 0,
-            ),
-        )
-        if loan.disbursement_date:
-            decl_q = decl_q.filter(
-                Declaration.effective_month >= loan.disbursement_date
-            )
-        paid_decls = decl_q.all()
-
-        total_principal_paid = sum(
-            (d.declared_loan_repayment or Decimal("0.00")) for d in paid_decls
-        )
-        total_interest_paid = sum(
-            (d.declared_interest_on_loan or Decimal("0.00")) for d in paid_decls
-        )
-
+        total_principal_paid, total_interest_paid = paid.get(loan.id, (Decimal("0.00"), Decimal("0.00")))
         outstanding_principal = loan.loan_amount - total_principal_paid
-        rate = float(loan.percentage_interest or 0)
-        interest_expected = Decimal(str(
-            float(loan.loan_amount) * (rate / 100)
-        )) if rate > 0 else Decimal("0.00")
+        interest_expected = (
+            Decimal(str(loan.loan_amount)) * Decimal(str(loan.percentage_interest or 0)) / Decimal("100")
+        ).quantize(Decimal("0.01"))
 
-        if outstanding_principal <= Decimal("0.01") and total_interest_paid >= interest_expected:
+        if outstanding_principal <= Decimal("0.01") and total_interest_paid >= interest_expected - Decimal("0.01"):
             loan.loan_status = LoanStatus.CLOSED
 
             # Resolve member name for the report

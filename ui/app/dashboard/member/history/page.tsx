@@ -123,20 +123,24 @@ export default function PreviousYearsPage() {
     selected
       ? `/dashboard/member/reports?year=${encodeURIComponent(selected.year)}&from=${selected.first_month.substring(0, 7)}&to=${selected.last_month.substring(0, 7)}&month=${month.substring(0, 7)}`
       : '#';
-  // Opens a proof of payment file in a new tab. The tab is opened first, inside
-  // the click, so the browser does not block it as a pop-up.
-  const [proofError, setProofError] = useState<string | null>(null);
-  const openProof = async (filename: string) => {
-    setProofError(null);
-    const tab = window.open('', '_blank');
+  // Proof of payment shown in a pop-up window on this page.
+  const [proof, setProof] = useState<null | { filename: string; title: string; url: string | null; error: string | null }>(null);
+  const openProof = async (filename: string, title: string) => {
+    setProof({ filename, title, url: null, error: null });
     try {
       const url = await api.getFileBlob(`/api/treasurer/deposits/proof/${encodeURIComponent(filename)}`);
-      if (tab) tab.location.replace(url);
-      else window.location.assign(url);
+      setProof((p) => (p && p.filename === filename ? { ...p, url } : p));
     } catch {
-      tab?.close();
-      setProofError('That proof of payment could not be opened. The file may no longer be on the server.');
+      setProof((p) =>
+        p && p.filename === filename
+          ? { ...p, error: 'That proof of payment could not be opened. The file may no longer be on the server.' }
+          : p
+      );
     }
+  };
+  const closeProof = () => {
+    if (proof?.url) URL.revokeObjectURL(proof.url);
+    setProof(null);
   };
   const th = 'p-3 text-right font-semibold text-blue-900 whitespace-nowrap';
   const td = 'p-3 text-right text-blue-900 whitespace-nowrap tabular-nums';
@@ -221,7 +225,6 @@ export default function PreviousYearsPage() {
 
             <div className="card overflow-x-auto">
               <h3 className="font-bold text-blue-900 mb-3">My savings, month by month</h3>
-              {proofError && <p className="mb-3 text-sm text-red-700">{proofError}</p>}
               <table className="w-full border-collapse text-sm">
                 <thead>
                   <tr className="bg-blue-100 border-b-2 border-blue-300">
@@ -264,7 +267,7 @@ export default function PreviousYearsPage() {
                                 p.files.map((f, n) => (
                                   <button
                                     key={f}
-                                    onClick={() => openProof(f)}
+                                    onClick={() => openProof(f, `${monthLabel(m.month)}: deposit K${money(p.amount)}`)}
                                     className="ml-2 text-blue-600 underline hover:text-blue-800"
                                   >
                                     {p.files.length > 1 ? `View ${n + 1}` : 'View'}
@@ -376,6 +379,50 @@ export default function PreviousYearsPage() {
           </>
         )}
       </main>
+
+      {proof && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={closeProof}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Proof of payment"
+        >
+          <div
+            className="bg-white rounded-xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-4 px-5 py-3 border-b-2 border-blue-200">
+              <div>
+                <h3 className="font-bold text-blue-900">Proof of payment</h3>
+                <p className="text-sm text-blue-700">{proof.title}</p>
+              </div>
+              <div className="flex items-center gap-3">
+                {proof.url && (
+                  <a href={proof.url} download={proof.filename} className="text-sm text-blue-600 underline hover:text-blue-800">
+                    Download
+                  </a>
+                )}
+                <button onClick={closeProof} className="px-3 py-1.5 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700">
+                  Close
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto p-4 bg-blue-50 min-h-[300px] flex items-center justify-center">
+              {proof.error ? (
+                <p className="text-red-700">{proof.error}</p>
+              ) : !proof.url ? (
+                <p className="text-blue-700">Loading…</p>
+              ) : proof.filename.toLowerCase().endsWith('.pdf') ? (
+                <iframe src={proof.url} title="Proof of payment" className="w-full h-[75vh] bg-white rounded" />
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={proof.url} alt="Proof of payment" className="max-w-full max-h-[75vh] object-contain rounded" />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
