@@ -4915,9 +4915,14 @@ def get_my_year_report(
         if close_lines:
             def _credits(test):
                 return float(sum((line.credit_amount or 0) for line, _, acc in close_lines if test(acc)))
+            # A later correction can move part of a payout back into savings
+            # (Dr Bank / Cr savings): that is less payout, not more profit.
+            payout_returned = float(sum(
+                (line.debit_amount or 0) for line, _, acc in close_lines if acc.account_code == "BANK_CASH"
+            ))
             profit_credited = float(sum(
                 (line.credit_amount or 0) for line, _, acc in close_lines if acc.id == savings_account.id
-            ))
+            )) - payout_returned
             opening = db.query(
                 sqlfunc.coalesce(sqlfunc.sum(JournalLine.credit_amount - JournalLine.debit_amount), 0)
             ).join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id).filter(
@@ -4932,7 +4937,7 @@ def get_my_year_report(
                 "surcharge": round(max(0.0, running_profit - profit_credited), 2),
                 "fund_dues_paid": round(_credits(lambda a: a.member_id == member_profile.id and a.id != savings_account.id), 2),
                 "loans_paid": round(_credits(lambda a: a.account_code in ("INTEREST_RECEIVABLE", "INTEREST_INCOME") or (a.account_code or "").startswith("LOANS_RECEIVABLE")), 2),
-                "payout": round(_credits(lambda a: a.account_code == "BANK_CASH"), 2),
+                "payout": round(_credits(lambda a: a.account_code == "BANK_CASH") - payout_returned, 2),
                 "opening_balance": round(float(opening or 0), 2),
             }
 

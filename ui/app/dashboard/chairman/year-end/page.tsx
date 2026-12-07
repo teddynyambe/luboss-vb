@@ -56,7 +56,7 @@ interface ClosedStatus {
   };
 }
 
-// Per-member choices: pct = share of their profit that remains (instead of the standard
+// Per-member choices: pct = share of their savings plus profit that remains (instead of the standard
 // retention); amount = extra kwacha of their payout left in savings.
 interface KeepIn {
   pct: Record<string, number>;
@@ -193,7 +193,7 @@ export default function YearEndPage() {
     loadPreview(overrides, next, keep);
   };
 
-  // pct: the share of the member's profit that remains in the group (the standard
+  // pct: the share of the member's savings plus profit that remains in the group (the standard
   // retention unless changed). amount: extra kwacha of their payout left in savings.
   const changeKeepIn = (row: MemberRow, kind: 'pct' | 'amount', value: string) => {
     let n = Math.max(0, Number(value) || 0);
@@ -209,7 +209,7 @@ export default function YearEndPage() {
   const downloadCsv = () => {
     if (!plan) return;
     const cols: [string, keyof MemberRow][] = [
-      ['Member', 'name'], ['Leaving', 'leaving'], ['% of profit remaining', 'retention_pct'], ['Amount asked to keep in', 'keep_amount'], ['Amount kept in', 'kept_in'], ['Savings', 'savings'], ['Profit', 'profit'], ['Loans taken', 'loans_taken'],
+      ['Member', 'name'], ['Leaving', 'leaving'], ['% of savings and profit remaining', 'retention_pct'], ['Amount asked to keep in', 'keep_amount'], ['Amount kept in', 'kept_in'], ['Savings', 'savings'], ['Profit', 'profit'], ['Loans taken', 'loans_taken'],
       ['Surcharge', 'surcharge'], ['Retention (opening balance)', 'retention'],
       ['Social fund due', 'social_due'], ['Social fund paid', 'social_paid'],
       ['Admin fund due', 'admin_due'], ['Admin fund paid', 'admin_paid'],
@@ -340,7 +340,7 @@ export default function YearEndPage() {
               </div>
               <div className="flex flex-wrap items-end gap-4">
                 <label className="text-sm font-semibold text-blue-900">
-                  Standard retention, % of profit
+                  Standard retention, % of savings + profit
                   <input className={`${input} block mt-1`} type="number" min="0" max="100" value={retentionPct} onChange={(e) => setRetentionPct(e.target.value)} />
                 </label>
                 <label className="text-sm font-semibold text-blue-900">
@@ -390,9 +390,9 @@ export default function YearEndPage() {
                   <tr className="bg-blue-100 border-b-2 border-blue-300">
                     <th className="p-2 text-left font-semibold text-blue-900">Member</th>
                     <th className={th} title="Tick members who are leaving the group. They are paid out in full, with nothing retained, and their account is disabled when the year is closed.">Leaving</th>
-                    <th className={th} title="Percentage of the member's profit that is paid out. The rest remains in the group as their opening balance. Changing this sets Remains % to the difference, and the other way round. Savings are paid out separately, after dues and loans.">Payout %</th>
-                    <th className={th} title="Percentage of the member's profit that remains in the group as their opening balance. The standard figure is the retention set above; change it here for a member who wants a different split.">Remains %</th>
-                    <th className={th} title="Extra kwacha of the member's payout they want to leave in the group, on top of the profit that remains. If it is more than their payout, the whole payout is kept in.">Remains K</th>
+                    <th className={th} title="Percentage of the member's savings plus profit (after any surcharge) that is paid out, before dues and loans come off. The rest remains in the group as their opening balance. Changing this sets Remains % to the difference, and the other way round.">Payout %</th>
+                    <th className={th} title="Percentage of the member's savings plus profit (after any surcharge) that remains in the group as their opening balance. The standard figure is the retention set above; change it here for a member who wants a different split.">Remains %</th>
+                    <th className={th} title="Extra kwacha of the member's payout they want to leave in the group, on top of the retention. If it is more than their payout, the whole payout is kept in.">Remains K</th>
                     <th className={th}>Savings</th>
                     <th className={th}>Profit</th>
                     <th className={th}>Loans</th>
@@ -418,7 +418,7 @@ export default function YearEndPage() {
                         <input type="checkbox" checked={m.leaving} onChange={() => toggleLeaving(m)} disabled={loading || m.status !== 'active'} aria-label={`${m.name} is leaving the group`} />
                       </td>
                       {(['payout', 'remains'] as const).map((side) => {
-                        // Split of the member's profit: what remains in the group and what is paid out.
+                        // Split of the member's savings plus profit: what remains in the group and what is paid out.
                         const shown = side === 'remains' ? m.retention_pct : 100 - m.retention_pct;
                         return (
                           <td key={side} className={td}>
@@ -436,7 +436,7 @@ export default function YearEndPage() {
                               }}
                               onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
                               disabled={loading || m.leaving}
-                              aria-label={side === 'remains' ? `Percentage of ${m.name}'s profit that remains in the group` : `Percentage of ${m.name}'s profit paid out`}
+                              aria-label={side === 'remains' ? `Percentage of ${m.name}'s savings and profit that remains in the group` : `Percentage of ${m.name}'s savings and profit paid out`}
                               className={`w-16 px-2 py-1 border-2 rounded text-right ${m.retention_overridden ? 'border-amber-400 bg-amber-50' : 'border-blue-300'}`}
                             />
                           </td>

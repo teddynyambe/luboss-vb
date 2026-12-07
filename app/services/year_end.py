@@ -7,8 +7,9 @@ What happens to each member, in this order:
    savings, less the non-borrowing surcharge (a percentage of the profit, for
    members who took fewer loans than the threshold). The surcharge stays with
    the group as income.
-2. The retention (a percentage of the profit) is set aside: it stays in savings
-   and is the member's opening balance for the new year.
+2. The retention is set aside: a percentage of the member's savings plus
+   profit, after the surcharge. It stays in savings and is the member's
+   opening balance for the new year.
 3. What is left pays, as far as it goes, the member's social fund due, admin
    fund due and running loans (interest first, oldest loan first).
 4. Anything still left is paid out in cash.
@@ -170,11 +171,12 @@ def build_year_end(
 ) -> dict:
     """Work out every member's year-end figures. Reads only; posts nothing.
 
-    ``retention_overrides`` maps a member id to the percentage of their profit
-    that remains in the group, for members who want a different split from the
-    standard ``retention_pct`` (for example 90 to be paid only 10% of their
-    profit). The rest of the profit, and their savings, are paid out after
-    dues and loans.
+    The retention is ``retention_pct`` of (savings + profit - surcharge).
+
+    ``retention_overrides`` maps a member id to the percentage of their savings
+    plus profit (after the surcharge) that remains in the group, for members
+    who want a different split from the standard ``retention_pct`` (for example
+    90 to be paid only 10%). The rest is paid out after dues and loans.
 
     ``keep_in_amount`` is the same choice as ``keep_in_pct`` given as a kwacha
     amount instead of a percentage; a member has one or the other. If the
@@ -193,8 +195,6 @@ def build_year_end(
     surcharge_pct = Decimal(str(surcharge_pct))
     if not (0 <= retention_pct <= 100) or not (0 <= surcharge_pct <= 100):
         raise ValueError("Percentages must be between 0 and 100.")
-    if retention_pct + surcharge_pct > 100:
-        raise ValueError("Retention and surcharge together cannot be more than 100% of the profit.")
     overrides = surcharge_overrides or {}
     leaving = {str(m) for m in (leaving_member_ids or [])}
     keep_in: Dict[str, Decimal] = {}
@@ -208,7 +208,7 @@ def build_year_end(
     for member_key, pct in (retention_overrides or {}).items():
         pct = Decimal(str(pct if pct is not None else 0))
         if not (0 <= pct <= 100):
-            raise ValueError("The share of profit that remains in the group must be between 0 and 100 percent.")
+            raise ValueError("The share that remains in the group must be between 0 and 100 percent.")
         own_retention[str(member_key)] = pct
     keep_amounts: Dict[str, Decimal] = {}
     for member_key, amount in (keep_in_amount or {}).items():
@@ -273,9 +273,10 @@ def build_year_end(
         surcharge = _q(positive_profit * surcharge_pct / 100) if surcharged else ZERO
         is_leaving = str(member_id) in leaving
         member_retention_pct = ZERO if is_leaving else own_retention.get(str(member_id), retention_pct)
-        # The surcharge comes off the profit first, so no more than the rest can remain.
-        retention = min(_q(positive_profit * member_retention_pct / 100), positive_profit - surcharge)
         net_profit = profit_share - surcharge
+        # Retention: a share of everything the member has in the group, that is
+        # savings plus profit, once the surcharge has come off.
+        retention = _q(max(ZERO, savings + net_profit) * member_retention_pct / 100)
 
         # What can be used for dues and payout once the retention is set aside.
         available = max(ZERO, savings + net_profit - retention)
@@ -643,8 +644,9 @@ def year_end_status(db: Session) -> dict:
     bank = db.query(LedgerAccount).filter(LedgerAccount.account_code == "BANK_CASH").first()
     payout = ZERO
     if bank and entries:
+        # Net of any later correction that moved part of a payout back to savings.
         payout = Decimal(str(
-            db.query(func.coalesce(func.sum(JournalLine.credit_amount), 0)).filter(
+            db.query(func.coalesce(func.sum(JournalLine.credit_amount - JournalLine.debit_amount), 0)).filter(
                 JournalLine.journal_entry_id.in_([e.id for e in entries]),
                 JournalLine.ledger_account_id == bank.id,
             ).scalar() or 0
@@ -655,7 +657,7 @@ def year_end_status(db: Session) -> dict:
             "year": cycle.year if cycle else None,
             "closed_at": je.entry_date.isoformat() if je.entry_date else None,
             "entries": len(entries),
-            "members": sum(1 for e in entries if e.source_type == YEAR_CLOSE),
+            "members": len({e.source_ref for e in entries if e.source_type == YEAR_CLOSE}),
             "total_payout": payout,
         }
     }
@@ -766,7 +768,7 @@ def year_end_report_columns(db: Session, month: date) -> Optional[dict]:
     if entries:
         bank = _org_account(db, "BANK_CASH")
         paid = dict(
-            db.query(JournalLine.journal_entry_id, func.sum(JournalLine.credit_amount))
+            db.query(JournalLine.journal_entry_id, func.sum(JournalLine.credit_amount - JournalLine.debit_amount))
             .filter(JournalLine.journal_entry_id.in_([e.id for e in entries]),
                     JournalLine.ledger_account_id == bank.id)
             .group_by(JournalLine.journal_entry_id).all()
@@ -782,7 +784,7 @@ def year_end_report_columns(db: Session, month: date) -> Optional[dict]:
         for e in entries:
             member_id = (e.source_ref or "").split(":")[-1]
             if member_id in by_member:
-                by_member[member_id]["payout"] = _q(paid.get(e.id, 0))
+                by_member[member_id]["payout"] += _q(paid.get(e.id, 0))
         return {"status": "final", "year": cycle.year, "by_member": by_member}
 
     if cycle.status != CycleStatus.ACTIVE:
