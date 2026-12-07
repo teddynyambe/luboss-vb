@@ -21,7 +21,7 @@ from pydantic import BaseModel
 from typing import Optional, List
 from app.services.deposit_proof_files import proof_files_payload
 from decimal import Decimal
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from uuid import UUID
 import uuid
 import os
@@ -4749,6 +4749,135 @@ def get_group_summary_report(
         "members": rows,
         "totals": totals,
         "year_end": {"status": year_end["status"], "year": year_end["year"]} if year_end else None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Previous years: closed financial years a member can look back on
+# ---------------------------------------------------------------------------
+
+@router.get("/reports/past-years")
+def get_past_years(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Closed financial years, newest first, with their first and last month."""
+    from app.models.cycle import Cycle, CycleStatus
+    from app.services.year_end import financial_year_of
+    from app.services.profit_share import month_start
+    years = []
+    for cycle in db.query(Cycle).filter(Cycle.status == CycleStatus.CLOSED).order_by(Cycle.start_date.desc()).all():
+        first, end = financial_year_of(cycle)
+        years.append({
+            "cycle_id": str(cycle.id),
+            "year": cycle.year,
+            "first_month": first.isoformat(),
+            "last_month": month_start(end - timedelta(days=1)).isoformat(),
+        })
+    return {"years": years}
+
+
+@router.get("/reports/my-year")
+def get_my_year_report(
+    cycle_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """The logged-in member's own savings and profit share, month by month,
+    for one closed financial year, plus what happened at the year-end close."""
+    from uuid import UUID as _UUID
+    from sqlalchemy import func as sqlfunc
+    from app.models.cycle import Cycle, CycleStatus
+    from app.models.ledger import LedgerAccount, JournalEntry, JournalLine
+    from app.services.year_end import financial_year_of, YEAR_CLOSE, YEAR_CLOSE_LOAN
+    from app.services.profit_share import compute_profit_shares, profit_brought_forward, month_start
+
+    member_profile = get_member_profile_by_user_id(db, current_user.id)
+    if not member_profile:
+        raise HTTPException(status_code=404, detail="Member profile not found")
+    try:
+        cycle = db.query(Cycle).filter(Cycle.id == _UUID(cycle_id)).first()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid cycle_id")
+    if not cycle or cycle.status != CycleStatus.CLOSED:
+        raise HTTPException(status_code=404, detail="That year is not a closed year")
+
+    first, end = financial_year_of(cycle)
+    last_month = month_start(end - timedelta(days=1))
+    profit = compute_profit_shares(db, last_month)
+    balances = profit["savings"].get(member_profile.id, {})
+    shares = profit["shares"].get(member_profile.id, {})
+    brought_forward = float(profit_brought_forward(db, last_month).get(member_profile.id, 0))
+
+    months = []
+    previous = None
+    running_profit = brought_forward
+    for month in profit["months"]:
+        balance = float(balances.get(month, 0))
+        share = float(shares.get(month, 0))
+        running_profit += share
+        months.append({
+            "month": month.isoformat(),
+            # the first month's movement is not shown: it would include the opening balance
+            "savings_added": round(balance - previous, 2) if previous is not None else None,
+            "savings_balance": round(balance, 2),
+            "profit_share": round(share, 2),
+            "profit_to_date": round(running_profit, 2),
+        })
+        previous = balance
+
+    # What the year-end close did for this member.
+    year_end = None
+    savings_account = db.query(LedgerAccount).filter(
+        LedgerAccount.member_id == member_profile.id,
+        LedgerAccount.account_name.ilike("%savings%"),
+    ).first()
+    if savings_account:
+        close_lines = (
+            db.query(JournalLine, JournalEntry, LedgerAccount)
+            .join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id)
+            .join(LedgerAccount, LedgerAccount.id == JournalLine.ledger_account_id)
+            .filter(
+                JournalEntry.cycle_id == cycle.id,
+                JournalEntry.source_type.in_([YEAR_CLOSE, YEAR_CLOSE_LOAN]),
+                JournalEntry.reversed_by.is_(None),
+                JournalEntry.id.in_(
+                    db.query(JournalLine.journal_entry_id).filter(JournalLine.ledger_account_id == savings_account.id)
+                ),
+            ).all()
+        )
+        if close_lines:
+            def _credits(test):
+                return float(sum((line.credit_amount or 0) for line, _, acc in close_lines if test(acc)))
+            profit_credited = float(sum(
+                (line.credit_amount or 0) for line, _, acc in close_lines if acc.id == savings_account.id
+            ))
+            opening = db.query(
+                sqlfunc.coalesce(sqlfunc.sum(JournalLine.credit_amount - JournalLine.debit_amount), 0)
+            ).join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id).filter(
+                JournalLine.ledger_account_id == savings_account.id,
+                JournalEntry.reversed_by.is_(None),
+                JournalEntry.dealing_month < end,
+            ).scalar()
+            year_end = {
+                "savings": months[-1]["savings_balance"] if months else 0.0,
+                "profit": round(running_profit, 2),
+                "profit_credited": round(profit_credited, 2),
+                "surcharge": round(max(0.0, running_profit - profit_credited), 2),
+                "fund_dues_paid": round(_credits(lambda a: a.member_id == member_profile.id and a.id != savings_account.id), 2),
+                "loans_paid": round(_credits(lambda a: a.account_code in ("INTEREST_RECEIVABLE", "INTEREST_INCOME") or (a.account_code or "").startswith("LOANS_RECEIVABLE")), 2),
+                "payout": round(_credits(lambda a: a.account_code == "BANK_CASH"), 2),
+                "opening_balance": round(float(opening or 0), 2),
+            }
+
+    return {
+        "cycle_id": str(cycle.id),
+        "year": cycle.year,
+        "first_month": first.isoformat(),
+        "last_month": last_month.isoformat(),
+        "profit_brought_forward": round(brought_forward, 2),
+        "months": months,
+        "year_end": year_end,
     }
 
 

@@ -74,6 +74,26 @@ export default function GroupReportPage() {
   const [error, setError]     = useState<string | null>(null);
   const tableRef = useRef<HTMLDivElement>(null);
   const [selectedMember, setSelectedMember] = useState<{ id: string; name: string } | null>(null);
+  // Set when the page is opened from "Previous Years": only that year's months can be picked.
+  const [pastYear, setPastYear] = useState<{ year: string; months: string[] } | null>(null);
+
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const from = q.get('from');
+    const to = q.get('to');
+    if (!from || !to || !/^\d{4}-\d{2}$/.test(from) || !/^\d{4}-\d{2}$/.test(to)) return;
+    const months: string[] = [];
+    let [y, m] = from.split('-').map(Number);
+    while (`${y}-${String(m).padStart(2, '0')}` <= to && months.length < 24) {
+      months.push(`${y}-${String(m).padStart(2, '0')}`);
+      m += 1;
+      if (m > 12) { m = 1; y += 1; }
+    }
+    if (months.length === 0) return;
+    const wanted = q.get('month');
+    setPastYear({ year: q.get('year') || '', months });
+    setSelectedMonth(wanted && months.includes(wanted) ? wanted : months[months.length - 1]);
+  }, []);
 
   useEffect(() => {
     loadReport();
@@ -112,18 +132,30 @@ export default function GroupReportPage() {
         <div className="max-w-full mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex justify-between items-center h-16">
             <div className="flex items-center space-x-3">
-              <Link href="/dashboard/member" className="text-blue-600 hover:text-blue-800 font-medium">
+              <Link href={pastYear ? '/dashboard/member/history' : '/dashboard/member'} className="text-blue-600 hover:text-blue-800 font-medium">
                 ← Back
               </Link>
-              <h1 className="text-lg font-bold text-blue-900">Group Report</h1>
+              <h1 className="text-lg font-bold text-blue-900">Group Report{pastYear?.year ? ` — Year ${pastYear.year}` : ''}</h1>
             </div>
             <div className="flex items-center gap-3">
-              <input
-                type="month"
-                value={selectedMonth}
-                onChange={e => setSelectedMonth(e.target.value)}
-                className="px-3 py-1.5 border-2 border-blue-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
+              {pastYear ? (
+                <select
+                  value={selectedMonth}
+                  onChange={e => setSelectedMonth(e.target.value)}
+                  className="px-3 py-1.5 border-2 border-blue-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                >
+                  {pastYear.months.map(m => (
+                    <option key={m} value={m}>{formatMonthLabel(m)}</option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="month"
+                  value={selectedMonth}
+                  onChange={e => setSelectedMonth(e.target.value)}
+                  className="px-3 py-1.5 border-2 border-blue-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              )}
               <UserMenu />
             </div>
           </div>
