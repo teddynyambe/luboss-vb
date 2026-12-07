@@ -12,6 +12,7 @@ interface MemberRow {
   savings: number;
   profit: number;
   leaving: boolean;
+  rollover: boolean;
   loans_taken: number;
   below_threshold: boolean;
   surcharged: boolean;
@@ -64,6 +65,7 @@ export default function YearEndPage() {
   const [minLoans, setMinLoans] = useState('4');
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
   const [leaving, setLeaving] = useState<string[]>([]);
+  const [rollover, setRollover] = useState<string[]>([]);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [status, setStatus] = useState<ClosedStatus | null>(null);
   const [loading, setLoading] = useState(false);
@@ -77,12 +79,13 @@ export default function YearEndPage() {
   const [undoReason, setUndoReason] = useState('');
 
   const params = useCallback(
-    (ov: Record<string, boolean>, lv: string[]) => ({
+    (ov: Record<string, boolean>, lv: string[], ro: string[]) => ({
       retention_pct: Number(retentionPct) || 0,
       surcharge_pct: Number(surchargePct) || 0,
       min_loans: Number(minLoans) || 0,
       surcharge_overrides: ov,
       leaving_member_ids: lv,
+      rollover_member_ids: ro,
     }),
     [retentionPct, surchargePct, minLoans],
   );
@@ -93,10 +96,10 @@ export default function YearEndPage() {
   }, []);
 
   const loadPreview = useCallback(
-    async (ov: Record<string, boolean>, lv: string[]) => {
+    async (ov: Record<string, boolean>, lv: string[], ro: string[]) => {
       setLoading(true);
       setError(null);
-      const res = await api.post<Plan>('/api/chairman/year-end/preview', params(ov, lv));
+      const res = await api.post<Plan>('/api/chairman/year-end/preview', params(ov, lv, ro));
       if (res.data) setPlan(res.data);
       else {
         setPlan(null);
@@ -109,7 +112,7 @@ export default function YearEndPage() {
 
   useEffect(() => {
     loadStatus();
-    loadPreview({}, []);
+    loadPreview({}, [], []);
     // Loaded once on open; "Recalculate" reloads after the settings are changed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -118,19 +121,29 @@ export default function YearEndPage() {
     const next = { ...overrides, [row.member_id]: !row.surcharged };
     if (next[row.member_id] === row.below_threshold) delete next[row.member_id];
     setOverrides(next);
-    loadPreview(next, leaving);
+    loadPreview(next, leaving, rollover);
   };
 
   const toggleLeaving = (row: MemberRow) => {
     const next = row.leaving ? leaving.filter((id) => id !== row.member_id) : [...leaving, row.member_id];
+    const keep = rollover.filter((id) => id !== row.member_id);
     setLeaving(next);
-    loadPreview(overrides, next);
+    setRollover(keep);
+    loadPreview(overrides, next, keep);
+  };
+
+  const toggleRollover = (row: MemberRow) => {
+    const next = row.rollover ? rollover.filter((id) => id !== row.member_id) : [...rollover, row.member_id];
+    const stay = leaving.filter((id) => id !== row.member_id);
+    setRollover(next);
+    setLeaving(stay);
+    loadPreview(overrides, stay, next);
   };
 
   const downloadCsv = () => {
     if (!plan) return;
     const cols: [string, keyof MemberRow][] = [
-      ['Member', 'name'], ['Leaving', 'leaving'], ['Savings', 'savings'], ['Profit', 'profit'], ['Loans taken', 'loans_taken'],
+      ['Member', 'name'], ['Leaving', 'leaving'], ['No payout, keep as savings', 'rollover'], ['Savings', 'savings'], ['Profit', 'profit'], ['Loans taken', 'loans_taken'],
       ['Surcharge', 'surcharge'], ['Retention (opening balance)', 'retention'],
       ['Social fund due', 'social_due'], ['Social fund paid', 'social_paid'],
       ['Admin fund due', 'admin_due'], ['Admin fund paid', 'admin_paid'],
@@ -154,7 +167,7 @@ export default function YearEndPage() {
     setError(null);
     const res = await api.post<{ closed_year: string; new_year: string; members: number }>(
       '/api/chairman/year-end/close',
-      { ...params(overrides, leaving), cycle_id: plan.cycle.id, reason, expected_total_payout: plan.totals.payout },
+      { ...params(overrides, leaving, rollover), cycle_id: plan.cycle.id, reason, expected_total_payout: plan.totals.payout },
     );
     setBusy(false);
     if (res.data) {
@@ -163,6 +176,7 @@ export default function YearEndPage() {
       setReason('');
       setOverrides({});
       setLeaving([]);
+      setRollover([]);
       setPlan(null);
       setNotice(
         `Year ${res.data.closed_year} is closed and ${res.data.new_year} is open. ` +
@@ -189,7 +203,7 @@ export default function YearEndPage() {
       setUndoReason('');
       setNotice(`The close of ${res.data.year} was undone. ${res.data.year} is the active year again.`);
       await loadStatus();
-      loadPreview({}, []);
+      loadPreview({}, [], []);
     } else {
       setError(res.error || 'The close could not be undone.');
     }
@@ -265,7 +279,7 @@ export default function YearEndPage() {
                   Loans needed to avoid surcharge
                   <input className={`${input} block mt-1`} type="number" min="0" value={minLoans} onChange={(e) => setMinLoans(e.target.value)} />
                 </label>
-                <button onClick={() => loadPreview(overrides, leaving)} disabled={loading} className="px-4 py-2 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700 disabled:opacity-50">
+                <button onClick={() => loadPreview(overrides, leaving, rollover)} disabled={loading} className="px-4 py-2 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700 disabled:opacity-50">
                   {loading ? 'Calculating…' : 'Recalculate'}
                 </button>
                 <button onClick={downloadCsv} className="px-4 py-2 rounded-lg border-2 border-blue-300 text-blue-800 font-semibold hover:bg-blue-50">
@@ -301,6 +315,7 @@ export default function YearEndPage() {
                   <tr className="bg-blue-100 border-b-2 border-blue-300">
                     <th className="p-2 text-left font-semibold text-blue-900">Member</th>
                     <th className={th} title="Tick members who are leaving the group. They are paid out in full, with nothing retained, and their account is disabled when the year is closed.">Leaving</th>
+                    <th className={th} title="Tick members who do not want a cash payout. After their dues and loans are deducted, everything left stays in savings as their opening balance.">No payout</th>
                     <th className={th}>Savings</th>
                     <th className={th}>Profit</th>
                     <th className={th}>Loans</th>
@@ -324,6 +339,9 @@ export default function YearEndPage() {
                       </td>
                       <td className={td}>
                         <input type="checkbox" checked={m.leaving} onChange={() => toggleLeaving(m)} disabled={loading || m.status !== 'active'} aria-label={`${m.name} is leaving the group`} />
+                      </td>
+                      <td className={td}>
+                        <input type="checkbox" checked={m.rollover} onChange={() => toggleRollover(m)} disabled={loading} aria-label={`${m.name} keeps their money in as an opening balance`} />
                       </td>
                       <td className={td}>{money(m.savings)}</td>
                       <td className={td}>{money(m.profit)}</td>
@@ -349,6 +367,7 @@ export default function YearEndPage() {
                   <tr className="bg-blue-100 border-t-2 border-blue-300 font-bold">
                     <td className="p-2 text-blue-900">TOTAL</td>
                     <td className={td}>{leaving.length > 0 ? leaving.length : ''}</td>
+                    <td className={td}>{rollover.length > 0 ? rollover.length : ''}</td>
                     <td className={td}>{money(plan.totals.savings)}</td>
                     <td className={td}>{money(plan.totals.profit)}</td>
                     <td className={td}></td>

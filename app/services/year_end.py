@@ -164,8 +164,13 @@ def build_year_end(
     min_loans: int = 4,
     surcharge_overrides: Optional[Dict[str, bool]] = None,
     leaving_member_ids: Optional[list] = None,
+    rollover_member_ids: Optional[list] = None,
 ) -> dict:
     """Work out every member's year-end figures. Reads only; posts nothing.
+
+    Members in ``rollover_member_ids`` do not want a cash payout: after their
+    dues and loans are deducted, everything that is left stays in their
+    savings as their opening balance.
 
     Members in ``leaving_member_ids`` are leaving the group: nothing is
     retained for them (they are paid out in full) and the close makes their
@@ -179,6 +184,9 @@ def build_year_end(
         raise ValueError("Retention and surcharge together cannot be more than 100% of the profit.")
     overrides = surcharge_overrides or {}
     leaving = {str(m) for m in (leaving_member_ids or [])}
+    rollover = {str(m) for m in (rollover_member_ids or [])}
+    if leaving & rollover:
+        raise ValueError("A member cannot both leave the group and keep their money in as an opening balance.")
 
     fy_first, fy_end = financial_year_of(cycle)
     last_month = date(fy_end.year, fy_end.month, 1) - timedelta(days=1)
@@ -248,7 +256,8 @@ def build_year_end(
                 "clears_loan": pay_p == l["principal"] and pay_i == l["interest"],
             })
         loan_paid = sum((p["principal_paid"] + p["interest_paid"] for p in loan_payments), ZERO)
-        payout = available
+        keeps_savings = str(member_id) in rollover
+        payout = ZERO if keeps_savings else available
         opening_savings = savings + net_profit - social_paid - admin_paid - loan_paid - payout
         still_owed = (social_due - social_paid) + (admin_due - admin_paid) + (loan_due - loan_paid)
 
@@ -260,6 +269,7 @@ def build_year_end(
             "profit": profit_share,
             "profit_brought_forward": profit_bf,
             "leaving": is_leaving,
+            "rollover": keeps_savings,
             "loans_taken": loans_taken,
             "below_threshold": below_threshold,
             "surcharged": bool(surcharged),
@@ -328,6 +338,7 @@ def build_year_end(
         "params": {"retention_pct": retention_pct, "surcharge_pct": surcharge_pct, "min_loans": min_loans},
         "profit_pool": sum(profit["pool"].values(), Decimal("0")),
         "leaving_member_ids": sorted(leaving),
+        "rollover_member_ids": sorted(rollover),
         "bank_balance": bank_balance,
         "members": rows,
         "totals": totals,
@@ -361,6 +372,7 @@ def close_year(
     surcharge_overrides: Optional[Dict[str, bool]] = None,
     expected_total_payout: Optional[Decimal] = None,
     leaving_member_ids: Optional[list] = None,
+    rollover_member_ids: Optional[list] = None,
 ) -> dict:
     """Post the year-end close and open the next financial year. One transaction."""
     reason = (reason or "").strip()
@@ -377,7 +389,7 @@ def close_year(
     if date.today() < fy_end:
         raise ValueError("The financial year has not ended yet.")
 
-    plan = build_year_end(db, cycle, retention_pct, surcharge_pct, min_loans, surcharge_overrides, leaving_member_ids)
+    plan = build_year_end(db, cycle, retention_pct, surcharge_pct, min_loans, surcharge_overrides, leaving_member_ids, rollover_member_ids)
     if expected_total_payout is not None and _q(expected_total_payout) != _q(plan["totals"]["payout"]):
         raise ValueError(
             "The figures have changed since the preview was loaded. Refresh the preview and check it again."
@@ -677,4 +689,59 @@ def undo_year_close(db: Session, cycle_id: UUID, user_id: UUID, reason: str) -> 
         "members_reactivated": rejoined,
         "new_cycle_set_to_draft": new_cycle.year if new_cycle else None,
         "reason": reason,
+    }
+
+
+def year_end_report_columns(db: Session, month: date) -> Optional[dict]:
+    """Payout and opening balance per member, for the group report of the last
+    month of a financial year. ``None`` for any other month.
+
+    After the year has been closed these are the posted figures. Before that
+    they are a projection with the standard settings (the Chairman's choices
+    on the Year-End page — leavers, members keeping their money in, surcharge
+    changes — only take effect when the year is closed).
+    """
+    fy_first = financial_year_start(month)
+    fy_end = date(fy_first.year + 1, fy_first.month, 1)
+    if next_month(date(month.year, month.month, 1)) != fy_end:
+        return None
+    cycle = next(
+        (c for c in db.query(Cycle).all() if financial_year_of(c) == (fy_first, fy_end)), None
+    )
+    if not cycle:
+        return None
+
+    entries = _close_entries(db, cycle.id).filter(JournalEntry.source_type == YEAR_CLOSE).all()
+    if entries:
+        bank = _org_account(db, "BANK_CASH")
+        paid = dict(
+            db.query(JournalLine.journal_entry_id, func.sum(JournalLine.credit_amount))
+            .filter(JournalLine.journal_entry_id.in_([e.id for e in entries]),
+                    JournalLine.ledger_account_id == bank.id)
+            .group_by(JournalLine.journal_entry_id).all()
+        )
+        accounts = _member_accounts(db)
+        totals = _account_totals(db, [a["savings"].id for a in accounts.values() if "savings" in a], before=fy_end)
+        by_member = {}
+        for member_id, accs in accounts.items():
+            if "savings" not in accs:
+                continue
+            d, c = totals.get(accs["savings"].id, (ZERO, ZERO))
+            by_member[str(member_id)] = {"payout": ZERO, "opening_balance": _q(c - d)}
+        for e in entries:
+            member_id = (e.source_ref or "").split(":")[-1]
+            if member_id in by_member:
+                by_member[member_id]["payout"] = _q(paid.get(e.id, 0))
+        return {"status": "final", "year": cycle.year, "by_member": by_member}
+
+    if cycle.status != CycleStatus.ACTIVE:
+        return None
+    plan = build_year_end(db, cycle)
+    return {
+        "status": "projected",
+        "year": cycle.year,
+        "by_member": {
+            r["member_id"]: {"payout": r["payout"], "opening_balance": r["opening_savings"]}
+            for r in plan["members"]
+        },
     }

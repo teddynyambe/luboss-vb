@@ -4724,9 +4724,18 @@ def get_group_summary_report(
             "interest_on_loan_applied": round(interest_on_loan_applied, 2),
         })
 
+    # ── year-end payout and opening balance (last month of the year only) ────
+    from app.services.year_end import year_end_report_columns
+    year_end = year_end_report_columns(db, profit_month)
+    for row in rows:
+        figures = (year_end or {}).get("by_member", {}).get(row["member_id"], {})
+        row["year_end_payout"] = float(figures.get("payout", 0))
+        row["year_end_opening_balance"] = float(figures.get("opening_balance", 0))
+
     rows.sort(key=lambda x: (x["name"].rsplit(" ", 1)[-1].lower(), x["name"].rsplit(" ", 1)[0].lower()))
 
     num_keys = [
+        "year_end_payout", "year_end_opening_balance",
         "savings_bf", "social_fund_bf", "admin_fund_bf", "interest_bf", "loan_bf",
         "savings_declared", "social_fund_declared", "admin_fund_declared", "penalty",
         "loan_repayment", "interest_on_loan_paid", "total_deposited",
@@ -4735,7 +4744,12 @@ def get_group_summary_report(
     totals = {k: round(sum(r[k] for r in rows), 2) for k in num_keys}
     totals["name"] = "TOTAL"
 
-    return {"month": target_date.isoformat(), "members": rows, "totals": totals}
+    return {
+        "month": target_date.isoformat(),
+        "members": rows,
+        "totals": totals,
+        "year_end": {"status": year_end["status"], "year": year_end["year"]} if year_end else None,
+    }
 
 
 # ---------------------------------------------------------------------------

@@ -24,12 +24,15 @@ interface MemberRow {
   interest_earned: number;
   loan_applied: number;
   interest_on_loan_applied: number;
+  year_end_payout: number;
+  year_end_opening_balance: number;
 }
 
 interface GroupSummary {
   month: string;
   members: MemberRow[];
   totals: MemberRow;
+  year_end?: { status: 'projected' | 'final'; year: string } | null;
 }
 
 const COLS: { key: keyof MemberRow; label: string; title: string }[] = [
@@ -48,6 +51,8 @@ const COLS: { key: keyof MemberRow; label: string; title: string }[] = [
   { key: 'interest_earned',        label: 'Interest Earned',   title: 'Share of the interest on loans given out this month, in proportion to savings at month end' },
   { key: 'loan_applied',           label: 'Loan Applied',      title: 'New loans disbursed this month' },
   { key: 'interest_on_loan_applied', label: 'Interest on Loan', title: 'Interest charged on loans given out this month (the month\u2019s profit pool)' },
+  { key: 'year_end_payout',          label: 'Payout',            title: 'Year-end cash payout: savings plus profit, less retention, surcharge, fund dues and loans' },
+  { key: 'year_end_opening_balance', label: 'Opening Balance',   title: 'Savings carried into the new year after the year-end share-out' },
 ];
 
 function fmt(n: number): string {
@@ -187,6 +192,14 @@ export default function GroupReportPage() {
                     >
                       Month End
                     </th>
+                    {activeCols.some((c) => c.key.startsWith('year_end_')) && (
+                      <th
+                        className="sticky top-0 z-30 bg-blue-700 px-2 py-1.5 text-center font-semibold border-l border-blue-500"
+                        colSpan={activeCols.filter((c) => c.key.startsWith('year_end_')).length}
+                      >
+                        Year End {summary.year_end?.status === 'projected' ? '(projected)' : ''}
+                      </th>
+                    )}
                   </tr>
                   <tr className="bg-blue-600 text-white">
                     {activeCols.map((c) => (
@@ -256,6 +269,13 @@ export default function GroupReportPage() {
               </table>
             </div>
 
+            {summary.year_end && (
+              <p className="mt-3 text-xs text-blue-800 px-1">
+                {summary.year_end.status === 'projected'
+                  ? `Year-end payouts for ${summary.year_end.year} are projected: the year has not been closed yet, and the figures can change when the Chairman closes it.`
+                  : `Year-end payouts for ${summary.year_end.year} are final: the year has been closed.`}
+              </p>
+            )}
             <p className="mt-3 text-xs text-blue-600 px-1 print:hidden">
               Green rows = member has deposited ≥ declared savings this month.
               Interest earned is distributed proportionally based on each member's savings brought forward.

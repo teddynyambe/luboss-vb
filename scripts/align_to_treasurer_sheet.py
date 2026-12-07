@@ -382,6 +382,12 @@ def main() -> None:
 
     tabs = read_workbook(args.workbook)
     print(f"{len(tabs)} member tabs read from the workbook")
+    if not tabs:
+        sys.exit(
+            "No member tabs were found in this workbook, so nothing can be compared.\n"
+            "Use the payout schedule workbook: the one with a 'Payout summary' tab followed by "
+            "one tab per member (for example 'LUBOSS_2026 Payout schedule.xlsx'). Nothing was changed."
+        )
     engine = create_engine(url)
     with engine.connect() as conn:
         outer = conn.begin()
