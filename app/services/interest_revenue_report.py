@@ -117,15 +117,36 @@ def get_interest_revenue_report(
 
     today = _date.today()
 
+    # One financial year at a time: the one asked for, otherwise the active
+    # year. Years are never mixed in this report.
+    from app.models.cycle import CycleStatus
+    from app.models.transaction import LoanStatus
+    from app.services.year_end import financial_year_of
     cycle = None
     if cycle_id:
-        cycle = db.query(Cycle).filter(Cycle.id == cycle_id).first()
+        from uuid import UUID as _UUID
+        try:
+            cycle = db.query(Cycle).filter(Cycle.id == _UUID(str(cycle_id))).first()
+        except ValueError:
+            cycle = None
+    if not cycle:
+        cycle = db.query(Cycle).filter(Cycle.status == CycleStatus.ACTIVE).first()
 
     from app.services.loan_repair import loan_has_live_disbursement
     loan_q = db.query(Loan).filter(Loan.disbursement_date.isnot(None))
-    if cycle:
-        loan_q = loan_q.filter(Loan.cycle_id == cycle.id)
     all_loans = loan_q.order_by(Loan.disbursement_date.asc()).all()
+    if cycle:
+        # The year's own borrowing (by the date the money went out). For the
+        # active year, loans carried in unpaid from earlier years count too,
+        # because their interest is still being collected.
+        fy_first, fy_end = financial_year_of(cycle)
+        carried = cycle.status == CycleStatus.ACTIVE
+        all_loans = [
+            L for L in all_loans
+            if fy_first <= L.disbursement_date < fy_end
+            or (carried and L.disbursement_date < fy_first
+                and L.loan_status in (LoanStatus.OPEN, LoanStatus.DISBURSED))
+        ]
     # Filter out loans whose disbursement JE has been reversed — those don't
     # represent real money on the books and would inflate every metric.
     loans = [L for L in all_loans if loan_has_live_disbursement(db, L.id)]

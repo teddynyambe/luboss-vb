@@ -44,6 +44,8 @@ interface SavingsEntry {
   credit?: number;
   amount: number;
   is_declaration?: boolean;
+  // The savings carried in from the year before: shown as its own line, not as a deposit.
+  is_opening_balance?: boolean;
   declaration_items?: DeclarationItems;
   posted_items?: PostedItems;
   has_reconciliation_discrepancy?: boolean;
@@ -109,6 +111,14 @@ interface MonthlyLoanBalance {
   repayments_this_month?: RepaymentThisMonth[];
 }
 
+interface StatementPeriod {
+  cycle_id: string;
+  year: string;
+  first_month: string;
+  last_month: string;
+  is_current: boolean;
+}
+
 export default function MemberStatementPage() {
   const [bankStatements, setBankStatements] = useState<BankStatementItem[]>([]);
   const [savingsHistory, setSavingsHistory] = useState<SavingsEntry[]>([]);
@@ -120,6 +130,10 @@ export default function MemberStatementPage() {
   const [liveBalances, setLiveBalances] = useState<LiveBalances | null>(null);
   const [monthlyLoanBalances, setMonthlyLoanBalances] = useState<MonthlyLoanBalance[]>([]);
   const [loading, setLoading] = useState(true);
+  // The statement shows one financial year at a time: the current year unless
+  // a closed year is picked. Years are never mixed.
+  const [period, setPeriod] = useState<StatementPeriod | null>(null);
+  const [pastYears, setPastYears] = useState<{ cycle_id: string; year: string }[]>([]);
 
   // PDF viewer state
   const [showFileModal, setShowFileModal] = useState(false);
@@ -130,23 +144,29 @@ export default function MemberStatementPage() {
 
   useEffect(() => {
     loadData();
+    api.get<{ years: { cycle_id: string; year: string }[] }>('/api/member/reports/past-years').then((res) => {
+      if (res.data) setPastYears(res.data.years);
+    });
   }, []);
 
-  const loadData = async () => {
+  // cycleId: a closed year to show; none for the current year.
+  const loadData = async (cycleId?: string) => {
     const [stmtsRes, savingsRes] = await Promise.all([
       api.get<{ statements: BankStatementItem[] }>('/api/member/bank-statements'),
       api.get<{
         type: string;
+        period?: StatementPeriod | null;
         transactions: SavingsEntry[];
         monthly_loan_balances?: MonthlyLoanBalance[];
         penalty_reversals?: PenaltyReversal[];
         penalty_charges?: PenaltyCharge[];
         live_balances?: LiveBalances | null;
-      }>('/api/member/transactions?type=savings'),
+      }>(`/api/member/transactions?type=savings&${cycleId ? `cycle_id=${encodeURIComponent(cycleId)}` : 'scope=current_year'}`),
     ]);
 
     if (stmtsRes.data) setBankStatements(stmtsRes.data.statements);
     if (savingsRes.data) {
+      setPeriod(savingsRes.data.period ?? null);
       setSavingsHistory(savingsRes.data.transactions);
       setMonthlyLoanBalances(savingsRes.data.monthly_loan_balances || []);
       setPenaltyReversals(savingsRes.data.penalty_reversals || []);
@@ -261,9 +281,33 @@ export default function MemberStatementPage() {
 
             {/* My Savings History Card */}
             <div className="card">
-              <h2 className="text-lg md:text-xl font-bold text-blue-900 mb-4">My Savings History</h2>
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div>
+                  <h2 className="text-lg md:text-xl font-bold text-blue-900">My Savings History</h2>
+                  {period && (
+                    <p className="text-sm text-blue-700">
+                      Year {period.year}: {formatMonth(period.first_month)} to {formatMonth(period.last_month)}
+                    </p>
+                  )}
+                </div>
+                {pastYears.length > 0 && (
+                  <select
+                    aria-label="Year to show"
+                    value={period && !period.is_current ? period.cycle_id : ''}
+                    onChange={(e) => loadData(e.target.value || undefined)}
+                    className="px-3 py-1.5 border-2 border-blue-300 rounded-lg text-sm text-blue-900 bg-white"
+                  >
+                    <option value="">Current year</option>
+                    {pastYears.map((y) => (
+                      <option key={y.cycle_id} value={y.cycle_id}>Year {y.year} (closed)</option>
+                    ))}
+                  </select>
+                )}
+              </div>
               {savingsHistory.length === 0 ? (
-                <p className="text-blue-700 text-sm text-center py-6">No savings history available.</p>
+                <p className="text-blue-700 text-sm text-center py-6">
+                  {period ? `Nothing has been recorded for year ${period.year} yet.` : 'No savings history available.'}
+                </p>
               ) : (() => {
                 // Group entries by month key (YYYY-MM), keeping declaration and deposit separately
                 const monthMap = new Map<string, {
@@ -282,7 +326,9 @@ export default function MemberStatementPage() {
                     is_unexplained: boolean;
                   }[];
                 }>();
+                const openingEntry = savingsHistory.find((e) => e.is_opening_balance) ?? null;
                 for (const entry of savingsHistory) {
+                  if (entry.is_opening_balance) continue; // its own line above the months
                   const key = entry.date.substring(0, 7); // "YYYY-MM"
                   if (!monthMap.has(key)) {
                     monthMap.set(key, {
@@ -429,6 +475,25 @@ export default function MemberStatementPage() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-blue-100">
+                        {openingEntry && (
+                          <tr className="bg-blue-50">
+                            <td className="py-2 pr-4 text-blue-900 font-semibold align-top" colSpan={2}>
+                              Opening balance brought forward
+                              <div className="text-xs font-normal text-blue-600">
+                                Savings carried in from the year before. Not part of this year&apos;s deposits.
+                              </div>
+                            </td>
+                            <td className="py-2 pr-4 text-right font-bold text-blue-900 whitespace-nowrap align-top">
+                              {fmt(openingEntry.amount)}
+                            </td>
+                            {hasAnyLoanActivity && (
+                              <>
+                                <td className="py-2 pr-4"></td>
+                                <td className="py-2"></td>
+                              </>
+                            )}
+                          </tr>
+                        )}
                         {rows.map((row) => (
                           <tr key={row.month}>
                             <td className="py-2 pr-4 text-blue-800 whitespace-nowrap align-top">
@@ -648,7 +713,7 @@ export default function MemberStatementPage() {
                       </tbody>
                       <tfoot>
                         <tr className="border-t-2 border-blue-300 bg-blue-50">
-                          <td className="py-2 pr-4 font-bold text-blue-900">Total</td>
+                          <td className="py-2 pr-4 font-bold text-blue-900">Total for the year</td>
                           <td className="py-2 pr-4 text-right font-bold text-blue-900 whitespace-nowrap">{fmt(totalDeclared)}</td>
                           <td className="py-2 pr-4 text-right font-bold text-blue-900 whitespace-nowrap">{fmt(totalDeposited)}</td>
                           {hasAnyLoanActivity && (

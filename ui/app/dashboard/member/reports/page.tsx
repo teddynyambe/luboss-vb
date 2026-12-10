@@ -76,12 +76,23 @@ export default function GroupReportPage() {
   const [selectedMember, setSelectedMember] = useState<{ id: string; name: string } | null>(null);
   // Set when the page is opened from "Previous Years": only that year's months can be picked.
   const [pastYear, setPastYear] = useState<{ year: string; months: string[] } | null>(null);
+  // First month of the current year: earlier months belong to a closed year
+  // and are reached from Previous Years, so the years are never mixed.
+  const [yearStart, setYearStart] = useState<string | null>(null);
 
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
     const from = q.get('from');
     const to = q.get('to');
-    if (!from || !to || !/^\d{4}-\d{2}$/.test(from) || !/^\d{4}-\d{2}$/.test(to)) return;
+    if (!from || !to || !/^\d{4}-\d{2}$/.test(from) || !/^\d{4}-\d{2}$/.test(to)) {
+      api.get<{ start_date?: string }[]>('/api/member/cycles').then((res) => {
+        const start = res.data?.[0]?.start_date?.substring(0, 7);
+        if (!start) return;
+        setYearStart(start);
+        setSelectedMonth((m) => (m < start ? start : m));
+      });
+      return;
+    }
     const months: string[] = [];
     let [y, m] = from.split('-').map(Number);
     while (`${y}-${String(m).padStart(2, '0')}` <= to && months.length < 24) {
@@ -152,7 +163,8 @@ export default function GroupReportPage() {
                 <input
                   type="month"
                   value={selectedMonth}
-                  onChange={e => setSelectedMonth(e.target.value)}
+                  min={yearStart ?? undefined}
+                  onChange={e => setSelectedMonth(yearStart && e.target.value && e.target.value < yearStart ? yearStart : e.target.value)}
                   className="px-3 py-1.5 border-2 border-blue-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               )}
@@ -321,6 +333,7 @@ export default function GroupReportPage() {
             onClose={() => setSelectedMember(null)}
             memberId={selectedMember.id}
             memberName={selectedMember.name}
+            month={selectedMonth}
           />
         )}
       </main>

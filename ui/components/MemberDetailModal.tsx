@@ -65,6 +65,9 @@ interface MemberDetailModalProps {
   onClose: () => void;
   memberId: string;
   memberName: string;
+  // Report month (YYYY-MM) the member was opened from: only that financial
+  // year is shown. Without it, the current year.
+  month?: string;
 }
 
 export default function MemberDetailModal({
@@ -72,6 +75,7 @@ export default function MemberDetailModal({
   onClose,
   memberId,
   memberName,
+  month,
 }: MemberDetailModalProps) {
   const [transactions, setTransactions] = useState<SavingsEntry[]>([]);
   const [monthlyLoanBalances, setMonthlyLoanBalances] = useState<MonthlyLoanBalance[]>([]);
@@ -85,7 +89,7 @@ export default function MemberDetailModal({
       const res = await api.get<{
         transactions: SavingsEntry[];
         monthly_loan_balances?: MonthlyLoanBalance[];
-      }>(`/api/member/reports/member-savings-history?member_id=${memberId}`);
+      }>(`/api/member/reports/member-savings-history?member_id=${memberId}${month ? `&month=${month}` : ''}`);
       if (res.data) {
         setTransactions(res.data.transactions || []);
         setMonthlyLoanBalances(res.data.monthly_loan_balances || []);

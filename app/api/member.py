@@ -50,6 +50,30 @@ class LoanApplicationCreate(BaseModel):
     borrowing_date: Optional[str] = None  # ISO YYYY-MM-DD; sets application_date on the record
 
 
+def _year_window(db: Session, cycle_id: Optional[str] = None):
+    """(cycle, first day, first day after) of the financial year to show.
+
+    With no ``cycle_id`` that is the active year, so every member view starts
+    again from nothing when a year is closed. A closed year can be asked for
+    by id (the Previous Years pages). ``None`` when there is no such year.
+    """
+    from app.models.cycle import Cycle as _C, CycleStatus as _CS
+    from app.services.year_end import financial_year_of as _fy
+    if cycle_id:
+        try:
+            cycle = db.query(_C).filter(_C.id == UUID(str(cycle_id))).first()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid cycle_id")
+        if not cycle or cycle.status not in (_CS.ACTIVE, _CS.CLOSED):
+            raise HTTPException(status_code=404, detail="That year was not found")
+    else:
+        cycle = db.query(_C).filter(_C.status == _CS.ACTIVE).first()
+    if not cycle:
+        return None
+    first, end = _fy(cycle)
+    return cycle, first, end
+
+
 @router.get("/todos")
 def get_member_todos(
     current_user: User = Depends(require_not_admin()),
@@ -89,6 +113,12 @@ def get_member_todos(
         .order_by(Declaration.effective_month.desc())
         .all()
     )
+    # Only the active year: a closed year's declarations need nothing more.
+    _todo_window = _year_window(db)
+    if _todo_window:
+        declarations = [
+            d for d in declarations if _todo_window[1] <= d.effective_month < _todo_window[2]
+        ]
     proofs = (
         db.query(DepositProof)
         .filter(DepositProof.member_id == member_profile.id)
@@ -567,6 +597,13 @@ def get_pending_penalties(
         PenaltyRecord.member_id == member_profile.id,
         PenaltyRecord.status == PenaltyRecordStatus.PENDING
     ).all()
+    # Penalties start again each year: only the active year's count.
+    window = _year_window(db)
+    if window:
+        pending_penalties = [
+            p for p in pending_penalties
+            if p.date_issued and window[1] <= p.date_issued.date() < window[2]
+        ]
     
     total_amount = Decimal("0.00")
     penalties_list = []
@@ -638,6 +675,13 @@ def get_my_penalties(
         .order_by(PenaltyRecord.date_issued.desc())
         .all()
     )
+    # Penalties start again each year: only the active year's are listed.
+    window = _year_window(db)
+    if window:
+        penalties = [
+            p for p in penalties
+            if p.date_issued and window[1] <= (p.date_issued.date() if hasattr(p.date_issued, "date") else p.date_issued) < window[2]
+        ]
 
     summary = {
         "total_count": len(penalties),
@@ -1118,6 +1162,7 @@ def get_late_declaration_penalty(
 
 @router.get("/declarations")
 def get_my_declarations(
+    cycle_id: Optional[str] = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -1128,9 +1173,13 @@ def get_my_declarations(
     if not member_profile:
         return []
     
-    declarations = db.query(Declaration).filter(
-        Declaration.member_id == member_profile.id
-    ).order_by(Declaration.effective_month.desc(), Declaration.created_at.desc()).all()
+    decl_q = db.query(Declaration).filter(Declaration.member_id == member_profile.id)
+    # Only the year asked for (the active year by default): a closed year's
+    # declarations are on the Previous Years page.
+    window = _year_window(db, cycle_id)
+    if window:
+        decl_q = decl_q.filter(Declaration.effective_month >= window[1], Declaration.effective_month < window[2])
+    declarations = decl_q.order_by(Declaration.effective_month.desc(), Declaration.created_at.desc()).all()
     
     today = date.today()
     
@@ -2060,38 +2109,29 @@ def get_current_loan(
     # Get the most recent active loan
     loan = active_loans[0]
     
-    # Compute payment history from approved declarations.
-    # Declarations are the authoritative payment record: when a deposit is approved,
-    # declared_loan_repayment = principal paid, declared_interest_on_loan = interest paid.
-    # This covers both pre-fix data (no Repayment rows) and post-fix data equally.
-    from app.models.transaction import Declaration, DeclarationStatus
-    from sqlalchemy import or_
-
-    decl_query = db.query(Declaration).filter(
-        Declaration.member_id == member_profile.id,
-        Declaration.status == DeclarationStatus.APPROVED,
-        or_(
-            Declaration.declared_loan_repayment > 0,
-            Declaration.declared_interest_on_loan > 0,
-        ),
-    )
-    if loan.disbursement_date:
-        decl_query = decl_query.filter(
-            Declaration.effective_month >= loan.disbursement_date
-        )
-    paid_declarations = decl_query.order_by(Declaration.effective_month.asc()).all()
-
+    # Payment history: the live repayments recorded against THIS loan, the
+    # same measure the Loan State page, the background job and the year-end
+    # close use. (This used to add up the member's approved declarations since
+    # the loan was given, which counted money paid to other loans, mixed in
+    # earlier years, and closed loans that still had a balance.)
+    from app.models.ledger import JournalEntry as _LJE
     total_principal_paid = Decimal("0.00")
     total_interest_paid = Decimal("0.00")
     repayment_items = []
-    for decl in paid_declarations:
-        principal = decl.declared_loan_repayment or Decimal("0.00")
-        interest = decl.declared_interest_on_loan or Decimal("0.00")
+    for rep_row in (
+        db.query(Repayment)
+        .join(_LJE, _LJE.id == Repayment.journal_entry_id)
+        .filter(Repayment.loan_id == loan.id, _LJE.reversed_by.is_(None), _LJE.reversed_at.is_(None))
+        .order_by(Repayment.repayment_date.asc(), Repayment.created_at.asc())
+        .all()
+    ):
+        principal = rep_row.principal_amount or Decimal("0.00")
+        interest = rep_row.interest_amount or Decimal("0.00")
         total_principal_paid += principal
         total_interest_paid += interest
         repayment_items.append({
-            "id": f"decl_{decl.id}",
-            "date": decl.effective_month.isoformat(),
+            "id": f"rep_{rep_row.id}",
+            "date": rep_row.repayment_date.isoformat(),
             "principal": float(principal),
             "interest": float(interest),
             "total": float(principal + interest),
@@ -2105,7 +2145,8 @@ def get_current_loan(
     )) if rate > 0 else Decimal("0.00")
 
     # Auto-close the loan when principal AND interest are fully repaid
-    if outstanding_balance <= Decimal("0.01") and total_interest_paid >= interest_expected:
+    if (loan.disbursement_date and outstanding_balance <= Decimal("0.01")
+            and total_interest_paid >= interest_expected - Decimal("0.01")):
         if loan.loan_status != LoanStatus.CLOSED:
             loan.loan_status = LoanStatus.CLOSED
             db.commit()
@@ -2800,6 +2841,23 @@ def get_my_loans(
             LoanApplication.member_id == member_profile.id
         ).order_by(LoanApplication.application_date.desc()).all()
     
+    # Only this year's borrowing, plus loans from earlier years that are still
+    # running (an unpaid loan is carried into the new year). Loans fully
+    # repaid in a closed year are on the Previous Years page.
+    window = _year_window(db)
+    if window:
+        _, _first, _ = window
+        loans = [
+            l for l in loans
+            if l.loan_status in (LoanStatus.OPEN, LoanStatus.DISBURSED)
+            or (l.disbursement_date or (l.created_at.date() if l.created_at else _first)) >= _first
+        ]
+        applications = [
+            a for a in applications
+            if not a.application_date
+            or (a.application_date.date() if hasattr(a.application_date, "date") else a.application_date) >= _first
+        ]
+
     # Combine and format
     result = []
     
@@ -2922,9 +2980,14 @@ def get_statement(
     ).all()
     
     account_ids = [acc.id for acc in member_accounts]
-    journal_entries = db.query(JournalEntry).join(JournalLine).filter(
+    entry_q = db.query(JournalEntry).join(JournalLine).filter(
         JournalLine.ledger_account_id.in_(account_ids)
-    ).distinct().order_by(JournalEntry.entry_date.desc()).all()
+    )
+    # One financial year at a time: the active year.
+    window = _year_window(db)
+    if window:
+        entry_q = entry_q.filter(JournalEntry.dealing_month >= window[1], JournalEntry.dealing_month < window[2])
+    journal_entries = entry_q.distinct().order_by(JournalEntry.entry_date.desc()).all()
     
     return {
         "member_id": str(member_profile.id),
@@ -2943,6 +3006,7 @@ def get_statement(
 def get_account_transactions(
     type: str,
     scope: str = "all",
+    cycle_id: Optional[str] = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -3646,42 +3710,41 @@ def get_account_transactions(
             detail=f"Error fetching {type} transactions: {str(e)}"
         )
     
-    # scope=current_year (the Account Status cards): only this financial
-    # year's transactions, with what was carried in shown as one opening line.
-    if scope == "current_year":
-        from app.models.cycle import Cycle as _Cy, CycleStatus as _CyS
+    # scope=current_year (the active year) or cycle_id (a closed year): only
+    # that financial year's transactions, with what was carried in shown as
+    # one opening line. Years never mix.
+    _window = _year_window(db, cycle_id) if (cycle_id or scope == "current_year") else None
+    if _window:
         from app.models.ledger import LedgerAccount as _LA, JournalEntry as _JEo, JournalLine as _JLo
-        from app.services.year_end import financial_year_of as _fy_of
         from sqlalchemy import func as _fo
-        _active = db.query(_Cy).filter(_Cy.status == _CyS.ACTIVE).first()
-        if _active:
-            _start = _fy_of(_active)[0]
-            # Ledger rows carry the reporting month they belong to; a correction
-            # posted today for an old month stays with the old year.
-            transactions = [
-                t for t in transactions
-                if (t.get("dealing_month") or t.get("date") or "")[:10] >= _start.isoformat()
-            ]
-            if type == "savings":
-                _acc = db.query(_LA).filter(
-                    _LA.member_id == member_profile.id, _LA.account_name.ilike("%savings%")
-                ).first()
-                _opening = float(
-                    db.query(_fo.coalesce(_fo.sum(_JLo.credit_amount - _JLo.debit_amount), 0))
-                    .join(_JEo, _JEo.id == _JLo.journal_entry_id)
-                    .filter(_JLo.ledger_account_id == _acc.id, _JEo.reversed_by.is_(None), _JEo.dealing_month < _start)
-                    .scalar() or 0
-                ) if _acc else 0.0
-                if abs(_opening) >= 0.005:
-                    transactions.append({
-                        "id": "opening_balance",
-                        "date": _start.isoformat(),
-                        "description": f"Opening balance brought forward into {_active.year}",
-                        "debit": 0.0,
-                        "credit": round(_opening, 2),
-                        "amount": round(_opening, 2),
-                        "is_opening_balance": True,
-                    })
+        _wcycle, _start, _end = _window
+
+        def _in_window(value) -> bool:
+            return _start.isoformat() <= str(value or "")[:10] < _end.isoformat()
+
+        # Ledger rows carry the reporting month they belong to; a correction
+        # posted today for an old month stays with the old year.
+        transactions = [t for t in transactions if _in_window(t.get("dealing_month") or t.get("date"))]
+        if type == "savings":
+            _acc = db.query(_LA).filter(
+                _LA.member_id == member_profile.id, _LA.account_name.ilike("%savings%")
+            ).first()
+            _opening = float(
+                db.query(_fo.coalesce(_fo.sum(_JLo.credit_amount - _JLo.debit_amount), 0))
+                .join(_JEo, _JEo.id == _JLo.journal_entry_id)
+                .filter(_JLo.ledger_account_id == _acc.id, _JEo.reversed_by.is_(None), _JEo.dealing_month < _start)
+                .scalar() or 0
+            ) if _acc else 0.0
+            if abs(_opening) >= 0.005:
+                transactions.append({
+                    "id": "opening_balance",
+                    "date": _start.isoformat(),
+                    "description": f"Opening balance brought forward into {_wcycle.year}",
+                    "debit": 0.0,
+                    "credit": round(_opening, 2),
+                    "amount": round(_opening, 2),
+                    "is_opening_balance": True,
+                })
 
     # Per-month loan + interest receivable balances drive the Loan Balance /
     # Interest Balance columns on the Statement page. Only meaningful for the
@@ -3761,8 +3824,35 @@ def get_account_transactions(
         except Exception:
             penalty_charges_dto = []
 
+    period = None
+    if _window:
+        from app.models.cycle import CycleStatus as _WCS
+        monthly_loan_balances = [b for b in monthly_loan_balances if _in_window(b.get("month"))]
+        penalty_charges_dto = [c for c in penalty_charges_dto if _in_window(c.get("effective_month"))]
+        if type == "savings":
+            penalty_reversals_dto = [
+                r for r in penalty_reversals_dto
+                if _in_window(r.get("reversed_at") or r.get("original_date_issued"))
+            ]
+        _is_current = _wcycle.status == _WCS.ACTIVE
+        if live_balances is not None:
+            if _is_current:
+                # Penalties start again each year; savings is the running balance.
+                from app.services.accounting import get_member_penalties_balance as _pen_since
+                live_balances["penalties"] = float(_pen_since(db, member_profile.id, since=_start))
+            else:
+                live_balances = None   # a closed year: the page adds up that year's rows
+        period = {
+            "cycle_id": str(_wcycle.id),
+            "year": _wcycle.year,
+            "first_month": _start.isoformat(),
+            "last_month": (_end - timedelta(days=1)).replace(day=1).isoformat(),
+            "is_current": _is_current,
+        }
+
     return {
         "type": type,
+        "period": period,
         "transactions": transactions,
         "monthly_loan_balances": monthly_loan_balances,
         "penalty_reversals": penalty_reversals_dto if type == "savings" else [],
@@ -4046,6 +4136,7 @@ def upload_deposit_proof(
 
 @router.get("/deposits")
 def get_my_deposit_proofs(
+    cycle_id: Optional[str] = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -4062,12 +4153,23 @@ def get_my_deposit_proofs(
         DepositProof.status != "superseded",
     ).order_by(DepositProof.uploaded_at.desc()).all()
     
+    # Only the year asked for (the active year by default). A proof belongs
+    # to the year of the month it pays for; one with no declaration goes by
+    # its upload date.
+    window = _year_window(db, cycle_id)
     result = []
     for dep in deposits:
         # Get declaration details
         declaration = None
         if dep.declaration_id:
             declaration = db.query(Declaration).filter(Declaration.id == dep.declaration_id).first()
+        if window:
+            belongs = (
+                declaration.effective_month if declaration and declaration.effective_month
+                else (dep.uploaded_at.date() if dep.uploaded_at else None)
+            )
+            if belongs is None or not (window[1] <= belongs < window[2]):
+                continue
         
         result.append({
             "id": str(dep.id),
@@ -5065,6 +5167,7 @@ def get_my_year_report(
 @router.get("/reports/member-savings-history")
 def get_member_savings_history(
     member_id: str,
+    month: Optional[str] = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -5194,6 +5297,24 @@ def get_member_savings_history(
         monthly_loan_balances = get_member_monthly_loan_balances(db, member_profile.id)
     except Exception:
         monthly_loan_balances = []
+
+    # One financial year at a time: the year of the report month it was opened
+    # from (YYYY-MM), otherwise the active year.
+    from app.services.profit_share import financial_year_start as _fy_start
+    year_first = None
+    if month:
+        try:
+            year_first = _fy_start(datetime.strptime(month[:7], "%Y-%m").date())
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid month. Use YYYY-MM")
+    else:
+        window = _year_window(db)
+        year_first = window[1] if window else None
+    if year_first:
+        year_end = date(year_first.year + 1, year_first.month, 1)
+        in_year = lambda v: year_first.isoformat() <= str(v or "")[:10] < year_end.isoformat()
+        transactions = [t for t in transactions if in_year(t.get("date"))]
+        monthly_loan_balances = [b for b in monthly_loan_balances if in_year(b.get("month"))]
 
     return {
         "member_name": member_name,
